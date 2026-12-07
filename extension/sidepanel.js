@@ -892,8 +892,10 @@ async function saveUpdateSource() {
   if (url) {
     let ok = false, origin;
     try { origin = new URL(url).origin + '/*'; } catch (e) { showToast('Not a valid URL'); return false; }
-    ok = await chrome.permissions.contains({ origins: [origin] }).catch(() => false);
-    if (!ok) { try { ok = await chrome.permissions.request({ origins: [origin] }); } catch (e) { ok = false; } }
+    // a raw GitHub source is also read through api.github.com (the raw CDN caches for 5 min): ask for both at once
+    const origins = [origin]; try { if (new URL(url).host === 'raw.githubusercontent.com') origins.push('https://api.github.com/*'); } catch {}
+    ok = await chrome.permissions.contains({ origins }).catch(() => false);
+    if (!ok) { try { ok = await chrome.permissions.request({ origins }); } catch (e) { ok = false; } }
     if (!ok) { showToast('Permission to the update host was declined'); return false; }
   }
   const { updateUrl: prev = '' } = await getLocal('updateUrl');

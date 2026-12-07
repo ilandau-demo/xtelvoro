@@ -585,6 +585,26 @@ async function main() {
     expect(/manifest\.json/.test(bad), 'empty zip refused: ' + bad);
   });
 
+  await test('update check: a stale CDN copy is outrun by the mirror (GitHub API for raw sources); the newer version wins', async () => {
+    // the source says 9.9.9 (cached), the mirror already has 9.9.10
+    await ctl('mirror', { version: '9.9.10', zip: 'XTelvoro-Browser-Extension-9.9.10.zip', notes: 'fresh' });
+    await page.evaluate((m) => chrome.storage.local.set({ updateMirror: m }), origin + '/updates/mirror.json');
+    const info = await send({ type: 'check-update' });
+    expect(info && info.latest === '9.9.10' && info.source === 'mirror' && info.available, 'mirror version used: ' + JSON.stringify(info));
+    // mirror older or broken → source wins, no error surfaced
+    await ctl('mirror', { version: '0.0.1' });
+    const info2 = await send({ type: 'check-update' });
+    expect(info2.latest === '9.9.9' && info2.source === 'source', 'older mirror ignored: ' + JSON.stringify(info2));
+    await page.evaluate(() => chrome.storage.local.set({ updateMirror: 'http://127.0.0.1:1/nowhere.json' }));
+    const info3 = await send({ type: 'check-update' });
+    expect(info3.latest === '9.9.9' && !info3.error && info3.mirrorError, 'unreachable mirror ignored: ' + JSON.stringify(info3));
+    await page.evaluate(() => chrome.storage.local.remove('updateMirror'));
+    // the raw GitHub mapping itself
+    const m = await sw.evaluate(() => updateMirrorFor('https://raw.githubusercontent.com/ilandau-demo/xtelvoro/main/releases/latest.json'));
+    expect(m && m.url === 'https://api.github.com/repos/ilandau-demo/xtelvoro/contents/releases/latest.json?ref=main' && m.origin === 'https://api.github.com/*', 'raw → API mapping: ' + JSON.stringify(m));
+    expect((await sw.evaluate(() => updateMirrorFor('https://example.com/latest.json'))) === null, 'no mirror for other hosts');
+  });
+
   await test('options page loads with the status rules and the statuses seen on the tenant', async () => {
     const op = await context.newPage();
     await op.goto(`chrome-extension://${extId}/options.html`);

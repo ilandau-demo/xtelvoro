@@ -131,6 +131,7 @@ function handle(req, res) {
       if (path === '/__test/workitem' && req.method === 'POST') { const owner = Object.values(USERS).find((x) => x._id === j.owner || x.username === j.owner); const w = workitem(owner, j.type || 'voice', j); return json(res, 200, w); }
       if (path.startsWith('/__test/workitem/') && req.method === 'DELETE') { const id = path.split('/').pop(); const had = !!wi(id); dropWi(id); LOG.push({ method: 'DELETE', path, had, t: Date.now() }); return json(res, 200, { ok: true, had }); }
       if (path === '/__test/latest') { Object.assign(S.latest, j); return json(res, 200, S.latest); }
+      if (path === '/__test/mirror') { S.mirror = j && j.version ? j : null; return json(res, 200, S.mirror); }
       if (path === '/__test/wrapup') { S.wrapup = !!j.on; return json(res, 200, { wrapup: S.wrapup }); }
       if (path === '/__test/summary') { const w = wi(j.id); if (!w) return json(res, 404, {}); S.summaries[j.id] = j.text ? { status: j.status || 'COMPLETED', text: j.text } : null; return json(res, 200, w); }
       return json(res, 404, { error: 'unknown test endpoint' });
@@ -148,6 +149,7 @@ function handle(req, res) {
     }
     if (path === '/desktop-ncc') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(DESKTOP_NCC_HTML); }
     if (path === '/updates/latest.json') { LOG.push({ method: req.method, path }); return json(res, 200, S.latest); }
+    if (path === '/updates/mirror.json') { LOG.push({ method: req.method, path, accept: req.headers.accept }); return json(res, 200, S.mirror || S.latest); }
     if (path.startsWith('/updates/') && path.endsWith('.zip')) {
       LOG.push({ method: req.method, path });
       if (S.latest.zipPath && fs.existsSync(S.latest.zipPath)) { const b = fs.readFileSync(S.latest.zipPath); res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': b.length, 'Access-Control-Allow-Origin': '*' }); return res.end(b); }

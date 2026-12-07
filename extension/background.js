@@ -226,18 +226,46 @@ function notify(title, message, sound) {
 // unpacked extension by itself, so we check, download the zip and open the
 // extensions page for the drop; a Web Store copy updates on its own.
 function cmpVer(a, b) { const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number); for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; } return 0; }
+// raw.githubusercontent.com is cached at the edge for 5 minutes and ignores
+// cache-busting query strings, so a just-published latest.json can look stale.
+// For a raw GitHub source the same file is also read through the GitHub API
+// (not CDN-cached; 60 requests/hour unauthenticated) and the newer copy wins.
+function updateMirrorFor(updateUrl) {
+  try {
+    const u = new URL(updateUrl);
+    if (u.host !== 'raw.githubusercontent.com') return null;
+    const [owner, repo, branch, ...rest] = u.pathname.replace(/^\/+/, '').split('/');
+    if (!owner || !repo || !branch || !rest.length) return null;
+    return { url: `https://api.github.com/repos/${owner}/${repo}/contents/${rest.join('/')}?ref=${encodeURIComponent(branch)}`, origin: 'https://api.github.com/*', headers: { Accept: 'application/vnd.github.raw+json' } };
+  } catch { return null; }
+}
+async function fetchLatest(url, headers) {
+  const r = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store', headers: Object.assign({ Accept: 'application/json' }, headers || {}) });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json();
+  const version = String(j.version || '').trim();
+  if (!version) throw new Error('latest.json has no "version"');
+  return { version, notes: j.notes || j.changelog || '', zip: j.zip || j.url || j.extension || null };
+}
 async function checkForUpdate(manual) {
-  const { updateUrl } = await chrome.storage.local.get('updateUrl');
+  const { updateUrl, updateMirror } = await chrome.storage.local.get(['updateUrl', 'updateMirror']);
   const current = chrome.runtime.getManifest().version;
   const result = { current, checked: Date.now(), url: updateUrl || null };
   if (!updateUrl) { result.error = 'No update source set'; await chrome.storage.local.set({ updateInfo: result }); return result; }
   try {
-    const r = await fetch(updateUrl + (updateUrl.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const j = await r.json();
-    const latest = String(j.version || '').trim();
-    if (!latest) throw new Error('latest.json has no "version"');
-    result.latest = latest; result.notes = j.notes || j.changelog || ''; result.zip = j.zip || j.url || j.extension || null;
+    let best = await fetchLatest(updateUrl);
+    result.source = 'source';
+    const mirror = updateMirror ? { url: updateMirror, origin: null, headers: {} } : updateMirrorFor(updateUrl);
+    if (mirror) {
+      try {
+        if (!mirror.origin || await chrome.permissions.contains({ origins: [mirror.origin] })) {
+          const m = await fetchLatest(mirror.url, mirror.headers);
+          if (cmpVer(m.version, best.version) > 0) { best = m; result.source = 'mirror'; }
+        }
+      } catch (e) { result.mirrorError = String(e.message || e); }
+    }
+    const latest = best.version;
+    result.latest = latest; result.notes = best.notes; result.zip = best.zip;
     result.available = cmpVer(latest, current) > 0;
     if (result.available && !manual) {
       const { notifiedVersion } = await chrome.storage.local.get('notifiedVersion');

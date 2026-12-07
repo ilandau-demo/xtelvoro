@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.6 — 2026-12-07 — update check outruns GitHub's CDN
+- `raw.githubusercontent.com` caches `latest.json` for 5 minutes and ignores
+  cache-busting, so right after a release *Update now* could say "Up to date".
+  For a raw GitHub source the checker now also reads the file through the
+  GitHub API (not CDN-cached) and uses whichever copy is newer; the first
+  *Update now* asks once for api.github.com alongside the raw host.
+
 ## 1.2.5 — 2026-12-07 — add contacts from the Phone tab
 - Phone tab → **Contacts** (now open by default) has **＋ Add**: a new CRM
   contact, prefilled with the number in the dialer (or the search text). Search
