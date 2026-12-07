@@ -24,7 +24,7 @@ async function waitFor(fn, { timeout = 10000, every = 200, what = 'condition' } 
   for (;;) {
     let v; try { v = await fn(); } catch (e) { v = null; }
     if (v) return v;
-    if (Date.now() - t0 > timeout) throw new Error('timeout waiting for ' + what);
+    if (Date.now() - t0 > timeout) throw new Error('timeout waiting for ' + (typeof what === 'function' ? await what() : what));
     await sleep(every);
   }
 }
@@ -49,6 +49,12 @@ function prepareExtension(mockOrigin, mockOrigin2) {
   mf.host_permissions = [mockOrigin + '/*', mockOrigin2 + '/*', 'http://127.0.0.1/*', 'https://*.thrio.io/*', 'https://*.thrio.com/*', 'https://*.nextiva.io/*', 'https://huggingface.co/*'];
   for (const cs of mf.content_scripts) cs.matches.push('http://127.0.0.1/*');   // inject.js (MAIN world) and voicebridge.js
   fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(mf, null, 1));
+  // Piper voices come from Hugging Face; the test copy fetches them from the mock instead
+  const bp = path.join(dir, 'piper', 'piper-bundle.js');
+  const bundle = fs.readFileSync(bp, 'utf8');
+  if (!bundle.includes('https://huggingface.co/diffusionstudio/piper-voices/resolve/main')) throw new Error('piper bundle: HF_BASE not found');
+  // …and its storage cache only accepts huggingface URLs, so widen that guard too
+  fs.writeFileSync(bp, bundle.split('https://huggingface.co/diffusionstudio/piper-voices/resolve/main').join(mockOrigin + '/hf').split('.match("https://huggingface.co")').join('.match("http")'));
   return dir;
 }
 
@@ -56,7 +62,9 @@ async function openPanel() {
   const p = await context.newPage();
   p.setDefaultTimeout(8000);
   p.on('dialog', (d) => d.accept());
+  p.on('pageerror', (e) => { console.log('   [panel error]', String(e.message || e).split('\n')[0]); });
   await p.goto(`chrome-extension://${extId}/sidepanel.html`);
+  await p.evaluate(() => { window.addEventListener('error', (e) => { window.__lastErr = String(e.message); }); window.addEventListener('unhandledrejection', (e) => { window.__lastErr = 'rejection: ' + String(e.reason && (e.reason.stack || e.reason)); }); });
   return p;
 }
 async function addAccountViaForm(p, { label, user, pass, poll = 2, host }) {
@@ -69,12 +77,14 @@ async function addAccountViaForm(p, { label, user, pass, poll = 2, host }) {
   await waitFor(() => p.$eval('#team', (el) => !el.hidden), { what: 'team view' });
 }
 async function clearIan() {
-  if (await page.$eval('#consult', (e) => !e.hidden).catch(() => false)) await page.click('#consultCancel');
+  // a consult banner can still be closing when the previous step's reply lands
+  const consultOpen = await waitFor(() => page.$eval('#consult', (e) => e.hidden ? 'closed' : null), { timeout: 2500 }).then(() => false).catch(() => true);
+  if (consultOpen) await page.click('#consultCancel').catch(() => {});
   for (const w of (await ctl('state', null, 'GET')).workitems.filter((w) => w.ownedById === 'u-ian')) await ctl('workitem/' + w.workitemId, null, 'DELETE');
   await waitFor(async () => !(await wis()).length, { what: 'engagements cleared', timeout: 12000 });
 }
 const rows = () => page.$$eval('#list .person', (els) => els.map((e) => ({ id: e.dataset.id, name: e.querySelector('.name div').textContent, dot: e.querySelector('.dot').className.replace('dot ', ''), st: e.querySelector('.st div').textContent })));
-const wis = () => page.$$eval('#wiList .wi', (els) => els.map((e) => ({ who: e.querySelector('.who').textContent, meta: e.querySelector('.meta').textContent, tag: (e.querySelector('.acctTag') || {}).textContent || '', acts: [...e.querySelectorAll('button[data-act]')].map((b) => b.textContent), icon: e.querySelector('.wicon').textContent })));
+const wis = () => page.$$eval('#call:not([hidden]) #wiList .wi', (els) => els.map((e) => ({ who: e.querySelector('.who').textContent, meta: e.querySelector('.meta').textContent, tag: (e.querySelector('.acctTag') || {}).textContent || '', acts: [...e.querySelectorAll('button[data-act]')].map((b) => b.textContent), icon: e.querySelector('.wicon').textContent })));
 
 async function main() {
   const m = await mock.start(0); origin = m.origin;
@@ -279,13 +289,13 @@ async function main() {
     await page.click('#wiList .wi.wrapup .wbody');
     await waitFor(() => page.$eval('#wdlg', (d) => d.open), { what: 'details' });
     const det = await page.$eval('#wdFields', (e) => e.textContent);
-    expect(det.includes('Customer asked about pricing') && det.includes('summary ready'), 'summary in details');
+    expect(det.includes('Customer asked about pricing') && det.includes('summary ready') && det.includes('(probe)'), 'summary found through the single-workitem record: ' + det.slice(det.indexOf('Wrap-up'), det.indexOf('Wrap-up') + 120));
     await page.evaluate(() => document.querySelector('#wdlg').close());
     const n = (await log()).length;
     expect((await page.$eval('#wiList .wi.wrapup select[data-dispo]', (s) => s.value)) === 'd-ok', 'choice kept across re-renders');
     await page.click('#wiList .wi.wrapup button[data-dispose]');
     const l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/workitems/${w.workitemId}/disposition`), { what: 'disposition request' });
-    expect(l.method === 'POST' && l.body.dispositionId === 'd-ok', 'POST disposition {dispositionId}: ' + JSON.stringify(l.body));
+    expect(l.method === 'POST' && l.body.dispositionId === 'd-ok' && l.body.id === 'd-ok' && l.body.mediaType === 'InboundCall' && /pricing/.test(l.body.summary), 'POST disposition like the NCC desktop (id, mediaType, summary) + dispositionId: ' + JSON.stringify(l.body));
     await waitFor(async () => !(await wis()).length, { what: 'card gone' });
     await ctl('wrapup', { on: false }); await ctl('status', { user: 'u-ian', code: 0 });
   });
@@ -314,7 +324,7 @@ async function main() {
     await page.click('#gear'); await waitFor(() => page.$eval('#sdlg', (d) => d.open), { what: 'settings' });
     expect((await page.$eval('#vProvider', (e) => e.value)) === 'piper', 'provider defaults to piper');
     expect(await page.$eval('#vPiper', (e) => !e.hidden) && await page.$eval('#vOpenai', (e) => e.hidden), 'Piper fields shown, others hidden');
-    const opts = await waitFor(() => page.$$eval('#vPiperVoice option', (els) => els.length > 5 ? els.map((e) => e.value) : null), { what: 'voice list' });
+    const opts = await waitFor(() => page.$$eval('#vPiperVoice option', (els) => els.length >= 1 ? els.map((e) => e.value) : null), { what: 'voice list' });
     expect(opts.includes('en_US-lessac-medium'), 'default voice listed');
     expect((await page.$eval('#vPiperVoice', (e) => e.value)) === 'en_US-lessac-medium', 'default voice selected');
     const st = await send({ type: 'piper-status' });
@@ -330,6 +340,32 @@ async function main() {
     const ortOk = await page.evaluate(async () => { const m = await WebAssembly.compileStreaming(fetch(chrome.runtime.getURL('piper/ort/ort-wasm-simd.wasm'))); return !!m; });
     expect(ortOk, 'onnxruntime wasm compiles under the extension CSP');
     await page.evaluate(() => document.querySelector('#sdlg').close());
+  });
+
+  await test('Piper synthesis end to end: voice download → phonemizer → onnxruntime (wasm) → WAV, played by 🔈 Test', async () => {
+    // ⚙ → Voice → Download voice (the mock stands in for Hugging Face)
+    await page.click('#gear'); await waitFor(() => page.$eval('#sdlg', (d) => d.open), { what: 'settings' });
+    await waitFor(() => page.$$eval('#vPiperVoice option', (els) => els.length > 0), { what: 'voice list' });
+    await page.selectOption('#vPiperVoice', 'en_US-lessac-medium');
+    const n = (await log()).length;
+    await page.click('#vPiperGet');
+    await waitFor(async () => find(await logSince(n), (x) => x.path.endsWith('en_US-lessac-medium.onnx')), { what: 'model download' });
+    await waitFor(() => page.$eval('#vPiperGet', (b) => b.textContent === 'Installed'), { what: 'voice installed · state: ' + await page.$eval('#vPiperState', (e) => e.textContent) + ' · status: ' + JSON.stringify(await send({ type: 'piper-status' })) + ' · voices: ' + JSON.stringify(await send({ type: 'piper-voices' })) });
+    const stored = await send({ type: 'piper-voices' });
+    expect(stored.installed.includes('en_US-lessac-medium'), 'stored in OPFS: ' + JSON.stringify(stored.installed));
+    await page.click('#vSave');
+    await page.evaluate(() => document.querySelector('#sdlg').close());
+    // 🔈 Test → voice-test → piper-say in the offscreen document
+    await page.click('.tabs button[data-tab="phone"]');
+    await page.fill('#sayText', 'Hello from XTelvoro');
+    const r = await send({ type: 'voice-test', text: 'Hello from XTelvoro' });
+    expect(r && r.ok, 'piper synthesised: ' + JSON.stringify(r && (r.error || { bytes: r.bytes, provider: r.provider, mime: r.mime })));
+    expect(r.provider === 'piper' && r.mime === 'audio/wav' && r.bytes > 1000, 'WAV from the wasm runtime: ' + r.bytes + ' bytes');
+    const st = await send({ type: 'piper-status' });
+    expect(st.ready === true && st.voiceId === 'en_US-lessac-medium', 'session ready: ' + JSON.stringify(st));
+    await page.click('#sayTest');
+    await waitFor(() => page.$eval('#sayState', (e) => /playing here .*piper/.test(e.textContent)), { what: 'test playback state' });
+    await page.click('.tabs button[data-tab="team"]');
   });
 
   await test('voice: speaks into the call through the agent desktop tab (OpenAI-compatible provider against the mock)', async () => {
@@ -382,8 +418,7 @@ async function main() {
     await page.click('#wiList .wi button[data-act="hold"]');
     const l = await waitFor(async () => find(await logSince(n, origin2), (x) => x.path === `/users/api/calls/${wb.workitemId}/hold`), { what: 'hold on Bob\'s call (second tenant)' });
     expect(l.user === 'u-bob' && l.headers.deviceid === 'dev-u-bob', 'hold sent with Bob\'s token and device');
-    const cc = await page.$eval('#ccLog', (e) => e.textContent);
-    expect(/\[Demo B\] Hold/.test(cc), 'log names the account: ' + cc.split('\n')[0]);
+    await waitFor(() => page.$eval('#ccLog', (e) => /\[Demo B\] Hold/.test(e.textContent) ? true : null), { what: 'log line naming the account · log: ' + (await page.$eval('#ccLog', (e) => e.textContent.split('\n')[0])) });
     await ctl('workitem/' + wb.workitemId, null, 'DELETE', origin2); await ctl('status', { user: 'u-bob', code: 0 }, 'POST', origin2);
   });
 
@@ -417,7 +452,7 @@ async function main() {
     await deskA.close(); await deskB.close();
     await ctl('workitem/' + wa.workitemId, null, 'DELETE'); await ctl('workitem/' + wb.workitemId, null, 'DELETE', origin2);
     await ctl('status', { user: 'u-ian', code: 0 }); await ctl('status', { user: 'u-bob', code: 0 }, 'POST', origin2);
-    await waitFor(async () => !(await wis()).length, { what: 'cleared' });
+    await waitFor(async () => !(await wis()).length, { what: async () => 'cleared · cards: ' + JSON.stringify(await wis()) + ' · engine: ' + JSON.stringify(Object.fromEntries(Object.entries((await send({ type: 'get-team' })).teams).map(([k, v]) => [k, { on_call: v.me && v.me.on_call, wis: v.me && v.me.workitems.map((x) => x.id), age: Date.now() - v.at }]))) + ' · session: ' + JSON.stringify(await page.evaluate(async () => { const r = await chrome.storage.session.get('teams'); return Object.fromEntries(Object.entries(r.teams || {}).map(([k, v]) => [k, { wis: v.me && v.me.workitems.map((x) => x.id), age: Date.now() - v.at }])); })) + ' · err: ' + JSON.stringify(await page.evaluate(() => window.__lastErr || null)) + ' · health: ' + JSON.stringify(Object.fromEntries(Object.entries(await send({ type: 'get-health', all: true })).map(([k, v]) => [k, { running: v.running, upd: Date.now() - v.last_update, raw: (v.active_workitems || []).map((x) => x.workitemId), rec: (v.reconnects || []).length, err: v.error, werr: v.workitems_error }]))) + ' · ids: ' + wa.workitemId + '/' + wb.workitemId + ' · mock1: ' + JSON.stringify((await ctl('state', null, 'GET')).workitems.map((w) => w.workitemId)) + ' · mock2: ' + JSON.stringify((await ctl('state', null, 'GET', origin2)).workitems.map((w) => w.workitemId)) + ' · log1 tail: ' + JSON.stringify((await log()).slice(-12).map((x) => (x.t ? new Date(x.t).toISOString().slice(14, 23) + ' ' : '') + x.method + ' ' + x.path + ' ' + (x.user || '') + ' ' + JSON.stringify(x.returned ?? x.had ?? ''))) + ' · log2 tail: ' + JSON.stringify((await log(origin2)).slice(-4).map((x) => x.method + ' ' + x.path + ' ' + (x.user || '') + ' ' + JSON.stringify(x.returned || ''))), timeout: 15000 });
   });
 
   await test('accounts settings: disable stops that login; remove deletes it and hides the picker', async () => {

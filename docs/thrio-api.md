@@ -26,7 +26,7 @@ below is what the extension needs, in the shapes seen on real tenants.
 | Call | Notes |
 |---|---|
 | `GET /users/api/workitems` | `{total, objects:[…], count}` — all of my undispositioned workitems: `workitemId` = `callId` = `_id`, `channelType` (voice/sms/chat…), `type` (InboundCall/OutboundCall/AgentCall…), `state`/`actualState`, `ownedById`, `agentUsername`, `contact {firstName,lastName,emails,connections}`, `displayName`, `fromAddress`, `originalToAddress`, `callerId`, `campaignId`, `queueId`, `deviceId`, `mute`, `record`, `actions[]`, `chatMessages[]`, `clientContext`; also `currentUser` (SIP password / PIN / TURN token — never shown) |
-| `POST /users/api/workitems/{{workitemId}}/disposition` `{"dispositionId"}` | wrap-up; the workitem leaves the active list. On NCC a finished call stays listed (state `STATE_IN_REVIEW` / terminated) until dispositioned; the call summary the service writes onto the workitem is read from any `*summar*` field (`summaryStatus`, `summary {status,text}`, `aiSummary`…) |
+| `POST /users/api/workitems/{{workitemId}}/disposition` — documented body `{"dispositionId"}`; the NCC desktop sends `{"id": dispositionId, "mediaType", "summary", "survey", …}` (XTelvoro sends both forms) | wrap-up; the workitem leaves the active list. On NCC a finished call stays listed (state `STATE_IN_REVIEW` / terminated) until dispositioned; the call summary the service writes onto the workitem is read from any `*summar*` field (`summaryStatus`, `summary {status,text}`, `aiSummary`…) |
 
 ## Call control (confirmed from the agent desktop unless marked *doc*)
 | Action | Call |

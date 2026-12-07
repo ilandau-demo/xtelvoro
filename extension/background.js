@@ -12,7 +12,7 @@ const DEFAULT_ACTIONS = {
   dtmf:       { method: 'POST', path: '/users/api/calls/{callId}/dtmf/{digits}', body: '{}', fallbackMethod: false },
   record:     { method: 'POST', path: '/users/api/calls/{callId}/record', body: '{}', fallbackMethod: false },
   record_stop:{ method: 'DELETE', path: '/users/api/calls/{callId}/record', body: '', fallbackMethod: false },
-  disposition:{ method: 'POST', path: '/users/api/workitems/{workitem}/disposition', body: '{"dispositionId":"{disposition}"}', fallbackMethod: false },
+  disposition:{ method: 'POST', path: '/users/api/workitems/{workitem}/disposition', body: '{"dispositionId":"{disposition}","id":"{disposition}","mediaType":"{kind}","summary":{summaryJson}}', fallbackMethod: false },
   transfer:          { method: 'POST', path: '/users/api/calls/{callId}/usertransfer/{target}', body: '{}' },
   transfer_number:   { method: 'POST', path: '/users/api/calls/{callId}/externaltransfer', body: '{"number":{numberJson},"campaignId":"{campaign}"}', fallbackMethod: false },
   transfer_queue:    { method: 'POST', path: '/users/api/calls/{callId}/queuetransfer/{queue}', body: '{"priority":{priority}}', fallbackMethod: false },

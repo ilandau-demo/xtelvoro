@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.2.2 — 2026-12-07 — Piper works, NCC disposition like the desktop
+- **Piper voice fixed.** "Speak failed: no available backend found … Failed
+  to fetch" came from the bundled Piper library overriding the onnxruntime
+  thread count with the PC's core count, which made onnxruntime look for its
+  *threaded* wasm build (not shipped). The bundle is now pinned to the
+  single-threaded runtime. Also worked around the library reporting a voice
+  download as done before the files were written (the voice showed as not
+  installed right after downloading). Synthesis is now exercised end to end
+  in the tests with a stand-in voice (phonemizer → onnxruntime → WAV → 🔈 Test).
+- **NCC disposition request matches the agent desktop** (from your HAR): the
+  body carries the disposition's `id`, the workitem's `mediaType` and the
+  `summary` text, alongside the documented `dispositionId`.
+- **Summary lookup widened.** NCC lists a finished call with `summary: null`
+  and the list may never carry the generated text, so for a wrap-up workitem
+  the single-workitem record (`/users/api/workitems/{id}`) and the history
+  record (`/analytics/api/types/workitems/{id}`) are read as well; a summary
+  found there unlocks *Dispose*. ⚙ → Health shows what those answered
+  (`wrapup_probe`). The "still pending" fallback is now 75 s (was 2 min) and
+  the button's tooltip counts it down.
+- When the last engagement ends, the old cards are dropped from the (hidden)
+  panel instead of lingering until the next call.
+
 ## 1.2.1 — 2026-12-07 — NEXT and NCC apps, NCC wrap-up
 - **Two agent desktops.** An account that logs in at `next.nextiva.io` uses
   the **NEXT** app, one at `nextiva.thrio.io` the **NCC** app (its API at

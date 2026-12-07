@@ -321,7 +321,8 @@
         .replace(/\{campaign\}/g, ctx.campaign || '').replace(/\{contactId\}/g, ctx.contactId || '').replace(/\{consult\}/g, ctx.consult || '')
         .replace(/\{fromOption\}/g, String(ctx.fromOption || 1)).replace(/\{disposition\}/g, ctx.disposition || '').replace(/\{queue\}/g, ctx.queue || '')
         .replace(/\{digits\}/g, encodeURIComponent(ctx.digits || '')).replace(/\{priority\}/g, String(ctx.priority || 3))
-        .replace(/\{messageJson\}/g, JSON.stringify(ctx.message || '')).replace(/\{numberJson\}/g, JSON.stringify(ctx.number || ''));
+        .replace(/\{messageJson\}/g, JSON.stringify(ctx.message || '')).replace(/\{numberJson\}/g, JSON.stringify(ctx.number || ''))
+        .replace(/\{summaryJson\}/g, JSON.stringify(ctx.summary ?? null)).replace(/\{kind\}/g, ctx.kind || '');
       const url = /^https?:/.test(a.path) ? fill(a.path) : this.location + fill(a.path);
       const init = { method: (a.method || 'POST').toUpperCase(), headers: { Authorization: this.token, Accept: 'application/json', 'nextiva-platform': 'next2' }, cache: 'no-store' };
       if (ctx.deviceId) init.headers.deviceid = ctx.deviceId;            // the desktop identifies the call's device this way (muteme etc.)
@@ -462,6 +463,21 @@
     // Each workitem has _id/workitemId, channelType (voice/sms/…), type (OutboundCall/…),
     // state, ownedById / agentUsername, contact {firstName,lastName,emails,connections},
     // displayName, fromAddress/toAddresses, callerId, actions [hold, transfer, conference, terminated, voicemail].
+    // NCC keeps a finished call as a workitem until it is dispositioned and
+    // fills its summary later. The list may not carry that update, so for a
+    // wrap-up workitem of mine the single-workitem and history records are read
+    // as well (both documented) and any summary found there wins.
+    async probeWrapup(id) {
+      const out = { at: now() };
+      for (const [key, path] of [['workitem', `/users/api/workitems/${encodeURIComponent(id)}`], ['history', `/analytics/api/types/workitems/${encodeURIComponent(id)}?rangeType=today`]]) {
+        try {
+          const r = await this.client.rawGet(path);
+          const j = r.json && typeof r.json === 'object' ? (Array.isArray(r.json) ? r.json[0] : (r.json.objects ? r.json.objects[0] : r.json)) : null;
+          out[key] = { status: r.status, keys: j ? Object.keys(j).filter((k) => /summar|state|dispos|wrap|review|transcri|note/i.test(k)).slice(0, 30) : null, summary: j ? summaryOf(j) : null, state: j ? (j.actualState || j.state || null) : null };
+        } catch (e) { out[key] = { error: String(e.message || e) }; }
+      }
+      return out;
+    }
     async refreshWorkitems() {
       let body;
       try { body = await this.client.get(WORKITEMS_PATH); }
@@ -469,6 +485,18 @@
       this.workitemsError = null;
       const items = Array.isArray(body) ? body : (body && (body.objects || body.data || body.items)) || [];
       this.workitems = items;
+      this.wrapupProbe = this.wrapupProbe || {};
+      const mine = (id) => String(id) === String(this.client.me);
+      for (const w of items) {
+        if (!w || typeof w !== 'object') continue;
+        const id = String(w.workitemId || w._id || w.id);
+        const ns = normState(w.actualState || w.state);
+        if (!(WRAPUP_STATES.has(ns) || w.inReview || w.wrapup) || !mine(w.ownedById || w.userId)) continue;
+        if (summaryOf(w).status === 'ready') continue;
+        const prev = this.wrapupProbe[id];
+        if (!prev || now() - prev.at > 5000) this.wrapupProbe[id] = await this.probeWrapup(id);
+      }
+      for (const id of Object.keys(this.wrapupProbe)) if (!items.some((w) => String(w.workitemId || w._id || w.id) === id)) delete this.wrapupProbe[id];
       const byUsername = new Map([...this.people.values()].map((p) => [lower(p.username), p]));
       for (const p of this.people.values()) p.workitems = [];
       for (const w of items) {
@@ -478,7 +506,16 @@
         if (ns && !ACTIVE_STATES.has(ns) && !WRAPUP_STATES.has(ns) && w.isOpen !== true && !w.inReview) continue;
         const p = (w.ownedById && this.people.get(String(w.ownedById))) || (w.userId && this.people.get(String(w.userId))) || byUsername.get(lower(w.agentUsername));
         if (!p) continue;
-        p.workitems.push(summariseWorkitem(w));
+        const sw = summariseWorkitem(w);
+        if (sw.wrapup) {
+          const pr = this.wrapupProbe[sw.id];
+          const found = pr && ['workitem', 'history'].map((k) => pr[k] && pr[k].summary).filter(Boolean);
+          const ready = found && found.find((x) => x.status === 'ready');
+          const pend = found && found.find((x) => x.status === 'pending');
+          if (ready && (!sw.summary || sw.summary.status !== 'ready')) sw.summary = Object.assign({}, ready, { path: '(probe) ' + ready.path });
+          else if (pend && (!sw.summary || sw.summary.status === 'none')) sw.summary = Object.assign({}, pend, { path: '(probe) ' + pend.path });
+        }
+        p.workitems.push(sw);
       }
       for (const p of this.people.values()) { p.workitems.sort((a, b) => (a.started || 0) - (b.started || 0)); p.workitem = p.workitems[0] || null; }
     }
@@ -792,7 +829,7 @@
         people: this.people.size, services: this.services.length, last_update: this.lastUpdate,
         status_field: this.detectedStatusField, reconnects: this.reconnects.slice(-10),
         session: this.client.sessionResult || null, login_reply_keys: this.client.loginRaw ? Object.keys(this.client.loginRaw) : null,
-        workitems_error: this.workitemsError || null, active_workitems: (this.workitems || []).slice(0, 20).map((w) => redact(stripWorkitem(w))),
+        workitems_error: this.workitemsError || null, wrapup_probe: this.wrapupProbe || null, active_workitems: (this.workitems || []).slice(0, 20).map((w) => redact(stripWorkitem(w))),
         raw_user_sample: this.rawSample, status_source_sample: this.statusSourceSample || null, status_source_rows: this.statusSourceRows || 0, status_source_matched: this.statusSourceMatched || 0, ws_frames: this.frames.slice(-50),
         distinct_raw_statuses: [...new Set([...this.people.values()].map((p) => p.raw_status).filter((v) => v != null))],
       };

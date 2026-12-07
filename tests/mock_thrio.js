@@ -14,6 +14,8 @@
 //   POST /__test/latest  {version, zip, notes}
 'use strict';
 const http = require('http');
+const fs = require('fs');
+const nodePath = require('path');
 const { URL } = require('url');
 
 const USERS = {
@@ -54,11 +56,14 @@ function fixture() {
     workitems: [],                                                    // raw Thrio-shaped workitems
     latest: { version: '9.9.9', zip: 'XTelvoro-Browser-Extension-9.9.9.zip', notes: 'Test build' },
     wrapup: false,                                                    // true = NCC behaviour: hangup → wrap-up until dispositioned
+    summaries: {},                                                    // workitemId -> generated summary (served by the single-workitem record only)
     seq: 1,
   };
 }
+function instance(tag) {   // one tenant: its own state, request log and id space
 let S = fixture();
 const LOG = [];
+const TAG = tag || '';
 
 function tokenUser(tok) { const k = Object.keys(USERS).find((k) => tok === 'tok-' + k); return k ? USERS[k] : null; }
 function json(res, code, body, extra) { res.writeHead(code, Object.assign({ 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }, extra || {})); res.end(JSON.stringify(body)); }
@@ -68,7 +73,7 @@ function page(list, q) {
 }
 function dirUser(u) { const { password, ...rest } = u; return rest; }
 function workitem(owner, type, o) {
-  const id = o.id || ((type === 'voice' ? 'WI-' : 'SM-') + (S.seq++).toString().padStart(4, '0'));
+  const id = o.id || ((type === 'voice' ? 'WI-' : 'SM-') + TAG + (S.seq++).toString().padStart(4, '0'));
   const w = Object.assign({
     _id: id, workitemId: id, callId: id, channelType: type, type: o.direction === 'outbound' ? 'OutboundCall' : 'InboundCall',
     state: 'active', actualState: 'active', ownedById: owner._id, agentUsername: owner.username,
@@ -122,14 +127,23 @@ function handle(req, res) {
       if (path === '/__test/reset') { S = fixture(); LOG.length = 0; return json(res, 200, { ok: true }); }
       if (path === '/__test/status') { S.sessions[j.user] = j.code; S.sessionSince[j.user] = Date.now(); return json(res, 200, { ok: true }); }
       if (path === '/__test/workitem' && req.method === 'POST') { const owner = Object.values(USERS).find((x) => x._id === j.owner || x.username === j.owner); const w = workitem(owner, j.type || 'voice', j); return json(res, 200, w); }
-      if (path.startsWith('/__test/workitem/') && req.method === 'DELETE') { dropWi(path.split('/').pop()); return json(res, 200, { ok: true }); }
+      if (path.startsWith('/__test/workitem/') && req.method === 'DELETE') { const id = path.split('/').pop(); const had = !!wi(id); dropWi(id); LOG.push({ method: 'DELETE', path, had, t: Date.now() }); return json(res, 200, { ok: true, had }); }
       if (path === '/__test/latest') { Object.assign(S.latest, j); return json(res, 200, S.latest); }
       if (path === '/__test/wrapup') { S.wrapup = !!j.on; return json(res, 200, { wrapup: S.wrapup }); }
-      if (path === '/__test/summary') { const w = wi(j.id); if (!w) return json(res, 404, {}); w.summaryStatus = j.status || 'COMPLETED'; w.summary = j.text ? { status: j.status || 'COMPLETED', text: j.text } : null; return json(res, 200, w); }
+      if (path === '/__test/summary') { const w = wi(j.id); if (!w) return json(res, 404, {}); S.summaries[j.id] = j.text ? { status: j.status || 'COMPLETED', text: j.text } : null; return json(res, 200, w); }
       return json(res, 404, { error: 'unknown test endpoint' });
     }
     // ---- public bits (no auth) ----
     if (path === '/desktop') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(DESKTOP_HTML); }
+    // stand-in for Hugging Face: a tiny fake Piper voice (tests/fixtures) under any voice path
+    if (path.startsWith('/hf/')) {
+      LOG.push({ method: req.method, path });
+      if (path.endsWith('/voices.json')) return json(res, 200, { 'en_US-lessac-medium': { key: 'en_US-lessac-medium', name: 'lessac', language: { code: 'en_US', name_english: 'English' }, quality: 'medium', files: { 'en/en_US/lessac/medium/en_US-lessac-medium.onnx': { size_bytes: 557 } } } });
+      const f = path.endsWith('.onnx.json') ? 'fake-voice.onnx.json' : path.endsWith('.onnx') ? 'fake-voice.onnx' : null;
+      if (!f) return json(res, 404, {});
+      const buf = fs.readFileSync(nodePath.join(__dirname, 'fixtures', f));
+      res.writeHead(200, { 'Content-Type': f.endsWith('.json') ? 'application/json' : 'application/octet-stream', 'Content-Length': buf.length, 'Access-Control-Allow-Origin': '*' }); return res.end(buf);
+    }
     if (path === '/desktop-ncc') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(DESKTOP_NCC_HTML); }
     if (path === '/updates/latest.json') { LOG.push({ method: req.method, path }); return json(res, 200, S.latest); }
     if (path.startsWith('/updates/') && path.endsWith('.zip')) { LOG.push({ method: req.method, path }); res.writeHead(200, { 'Content-Type': 'application/zip' }); return res.end(Buffer.from('PK\u0005\u0006' + '\0'.repeat(18), 'binary')); }
@@ -146,7 +160,7 @@ function handle(req, res) {
       return json(res, 200, { location: base, clientLocation: base, token: 'tok-' + k, authorities: ['ROLE_AGENT'], username: user });
     }
     const me = tokenUser(req.headers.authorization || '');
-    LOG.push({ method: req.method, path, query: Object.fromEntries(u.searchParams), headers: { deviceid: req.headers.deviceid || null, 'nextiva-platform': req.headers['nextiva-platform'] || null }, body: j, user: me ? me._id : null });
+    LOG.push({ method: req.method, path, t: Date.now(), query: Object.fromEntries(u.searchParams), headers: { deviceid: req.headers.deviceid || null, 'nextiva-platform': req.headers['nextiva-platform'] || null }, body: j, user: me ? me._id : null });
     if (!me) return json(res, 401, { error: 'no session' });
 
     // ---- session / directory ----
@@ -158,23 +172,24 @@ function handle(req, res) {
     if (path === '/data/api/types/queue') return json(res, 200, page(QUEUES, u.searchParams));
     if (path === '/data/api/types/disposition') return json(res, 200, page(DISPOSITIONS, u.searchParams));
     if (path === '/data/api/types/contact') { const q = (u.searchParams.get('q') || '*').toLowerCase(); return json(res, 200, page(CONTACTS.filter((c) => q === '*' || (c.firstName + ' ' + c.lastName).toLowerCase().includes(q)), u.searchParams)); }
-    if (path === '/users/api/workitems' && req.method === 'GET') { const mine = S.workitems.filter((w) => w.ownedById === me._id); return json(res, 200, { total: mine.length, objects: mine, count: mine.length }); }
+    if (path === '/users/api/workitems' && req.method === 'GET') { const mine = S.workitems.filter((w) => w.ownedById === me._id); LOG[LOG.length - 1].returned = mine.map((w) => w.workitemId); return json(res, 200, { total: mine.length, objects: mine, count: mine.length }); }
 
     // ---- call control (shapes from the HAR captures) ----
     const dev = req.headers.deviceid;
+    let m;
+    if (req.method === 'GET' && (m = /^\/users\/api\/workitems\/([^/]+)$/.exec(path))) { const w = wi(m[1]); if (!w) return json(res, 404, { error: 'not found' }); return json(res, 200, Object.assign({}, w, { summary: S.summaries[w.workitemId] || null })); }
     if (path === '/users/api/calls/muteme') {
       if (!dev) return json(res, 404, { error: 'no device' });                  // the real tenant answers 404 without deviceid
       for (const w of S.workitems) if (w.deviceId === dev) w.mute = req.method === 'GET';
       return json(res, 200, { ok: true });
     }
-    let m;
     if ((m = /^\/users\/api\/calls\/([^/]+)\/(hold|bridge|hangup|record|externaltransfer|queuetransfer\/([^/]+)|usertransfer\/([^/]+)|dtmf\/([^/]+))$/.exec(path))) {
       const w = wi(m[1]); if (!w) return json(res, 500, { error: 'workitem not found ' + m[1] });
       const op = m[2];
       if (req.method !== 'POST' && !(op === 'record' && req.method === 'DELETE')) return json(res, 405, { error: 'method' });
       if (op === 'hold') { w.state = 'hold'; w.actualState = 'hold'; }
       else if (op === 'bridge') { w.state = 'active'; w.actualState = 'active'; }
-      else if (op === 'hangup') { if (S.wrapup) { w.state = 'STATE_IN_REVIEW'; w.actualState = 'STATE_IN_REVIEW'; w.terminatedAt = Date.now(); w.summaryStatus = 'IN_PROGRESS'; w.summary = null; } else dropWi(w.workitemId); }
+      else if (op === 'hangup') { if (S.wrapup) { w.state = 'terminated'; w.actualState = 'terminated'; w.terminatedAt = Date.now(); w.summary = null; w.actions = []; } else dropWi(w.workitemId); }
       else if (op === 'record') w.record = req.method === 'POST';
       else if (op === 'externaltransfer') { if (!j || !j.number) return json(res, 400, { error: 'number required' }); dropWi(w.workitemId); }
       else if (op.startsWith('queuetransfer/')) { w.ownedById = null; w.queueId = m[3]; }
@@ -182,16 +197,16 @@ function handle(req, res) {
       else if (op.startsWith('dtmf/')) w.lastDtmf = decodeURIComponent(m[5]);
       return json(res, 200, { ok: true, workitemId: w.workitemId });
     }
-    if ((m = /^\/users\/api\/workitems\/([^/]+)\/disposition$/.exec(path))) { const w = wi(m[1]); if (!w) return json(res, 500, { error: 'not found' }); w.disposition = j && j.dispositionId; dropWi(w.workitemId); return json(res, 200, { ok: true }); }
+    if ((m = /^\/users\/api\/workitems\/([^/]+)\/disposition$/.exec(path))) { const w = wi(m[1]); if (!w) return json(res, 500, { error: 'not found' }); const did = j && (j.id || j.dispositionId); if (!did) return json(res, 400, { error: 'disposition id required' }); w.disposition = did; w.state = 'dispositioned'; w.dispositionSummary = j.summary; dropWi(w.workitemId); return json(res, 200, Object.assign({}, w)); }
     if ((m = /^\/users\/api\/users\/([^/]+)\/calls$/.exec(path)) && req.method === 'POST') {       // consult call to a user → AG- workitem
       const t = Object.values(USERS).find((x) => x._id === m[1]); if (!t) return json(res, 500, { error: 'no such user' });
-      const id = 'AG-' + (S.seq++); const w = workitem(me, 'voice', { id, direction: 'outbound', name: t.firstName + ' ' + t.lastName, to: t.extension, campaignId: j && j.campaignId, raw: { type: 'AgentCall', clientContext: j && j.clientContext } });
+      const id = 'AG-' + TAG + (S.seq++); const w = workitem(me, 'voice', { id, direction: 'outbound', name: t.firstName + ' ' + t.lastName, to: t.extension, campaignId: j && j.campaignId, raw: { type: 'AgentCall', clientContext: j && j.clientContext } });
       return json(res, 200, { workitemId: w.workitemId });
     }
     if (path === '/users/api/calls' && req.method === 'POST') {                                      // dial a number (or consult a number)
       if (!j || !j.to || !j.campaignId) return json(res, 400, { error: 'to and campaignId required' });
       const consult = !!(j.clientContext && j.clientContext.transferContext);
-      const w = workitem(me, 'voice', { id: consult ? 'AG-' + (S.seq++) : undefined, direction: 'outbound', to: j.to, campaignId: j.campaignId, raw: { fromAddressOption: j.fromAddressOption, clientContext: j.clientContext || null } });
+      const w = workitem(me, 'voice', { id: consult ? 'AG-' + TAG + (S.seq++) : undefined, direction: 'outbound', to: j.to, campaignId: j.campaignId, raw: { fromAddressOption: j.fromAddressOption, clientContext: j.clientContext || null } });
       return json(res, 200, { workitemId: w.workitemId });
     }
     if (path === '/users/api/calls/warmtransfer' && req.method === 'POST') {
@@ -217,9 +232,13 @@ function handle(req, res) {
   });
 }
 
+return handle;
+}
+
+let instances = 0;
 function start(port) {
   return new Promise((resolve) => {
-    const srv = http.createServer(handle);
+    const srv = http.createServer(instance(instances++ ? 'T' + instances + '-' : ''));
     srv.listen(port || 0, '127.0.0.1', () => resolve({ server: srv, port: srv.address().port, origin: 'http://127.0.0.1:' + srv.address().port, USERS }));
   });
 }

@@ -144,6 +144,12 @@ async function piperVoices(refresh) {
 async function piperDownload(voiceId) {
   const lib = await piperLib();
   piperStatus.phase = 'downloading'; piperStatus.loaded = 0; piperStatus.total = 0; piperStatus.error = null;
-  try { await lib.download(voiceId, progress); piperStatus.phase = 'idle'; return { ok: true }; }
-  catch (e) { piperStatus.phase = 'idle'; piperStatus.error = String(e.message || e); return { ok: false, error: piperStatus.error }; }
+  try {
+    await lib.download(voiceId, progress);
+    // the library resolves before the files are written to the browser's
+    // storage (its write is not awaited): wait until the voice is listed
+    piperStatus.phase = 'saving';
+    for (let i = 0; i < 120; i++) { let have = []; try { have = await lib.stored(); } catch {} if (have.includes(voiceId)) break; await new Promise((r) => setTimeout(r, 250)); }
+    piperStatus.phase = 'idle'; return { ok: true };
+  } catch (e) { piperStatus.phase = 'idle'; piperStatus.error = String(e.message || e); return { ok: false, error: piperStatus.error }; }
 }

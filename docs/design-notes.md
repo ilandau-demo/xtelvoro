@@ -1,4 +1,4 @@
-# XTelvoro — design notes (1.2.1, 2026-12-07)
+# XTelvoro — design notes (1.2.2, 2026-12-07)
 
 Chrome/Edge MV3 extension for Nextiva Contact Center / Thrio. Started as the
 "team presence only" sibling of Telvoro with the XSI engine swapped for Thrio;
@@ -73,6 +73,30 @@ media → all), `canDispose(w)` (ready/failed → ok; pending → wait, 2 min gr
 none → 20 s grace), `wrapupControls()` renders the select + Dispose, ⋯ has
 "Dispose now". A hang-up's `gone` override is lifted when the workitem comes
 back as wrap-up (`unlessWrapup`).
+
+## What the NCC HAR showed (2026-12-07, mancity.thrio.io)
+Disposition = `POST /users/api/workitems/{id}/disposition` with the **full
+disposition object**: `{id: <dispositionId>, phoneNumber, callbackDate,
+mediaType: <workitem.type>, queues: [], skills: [], useCallbackNumberOnly,
+connectAgain, survey: {…}, summary: <text|null>}`; reply = the workitem with
+`state: "dispositioned"`, `terminatedAt`, `timeEvents` (…`userterminated`).
+No `deviceid` / `nextiva-platform` headers on NCC. The desktop also posts
+`…/workitems/{id}/survey` (CRM form) and `…/contacts/{contactId}` before
+dispositioning. The capture had no workitems polling and no socket frames, so
+where the generated summary arrives is still unknown (probably the desktop's
+WebSocket); `probeWrapup()` reads the single-workitem and history records as
+a REST fallback. A capture that includes the socket (DevTools → Network,
+Preserve log, reload the desktop, call, hang up, wait for the summary,
+disposition) would settle it.
+
+## Piper
+`piper-bundle.js` is post-processed: `numThreads=navigator.hardwareConcurrency`
+→ `numThreads=1` (the threaded onnxruntime build is not shipped; the offscreen
+document is not cross-origin isolated). `piperDownload()` waits until
+`stored()` lists the voice because the library's `download()` does not await
+its storage write. Tests replace `HF_BASE` and the `huggingface.co` cache guard
+in a copy of the bundle so a 557-byte stand-in voice (`tests/fixtures/`) is
+served by the mock.
 
 ## Storage
 - `local.accounts` = `[{id, label, enabled, authHost, username, password,

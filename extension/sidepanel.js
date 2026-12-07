@@ -345,6 +345,7 @@ function renderCallPanel() {
   document.body.classList.toggle('oncall', onCall);
   $('#call').hidden = !onCall;
   if (onCall) renderEngagements(wis);
+  else if (lastWiSig) { $('#wiList').innerHTML = ''; lastWiSig = ''; selectedWi = null; }
   return onCall;
 }
 function render(force) {
@@ -563,7 +564,7 @@ function wiLabel(w) {
 // ---- wrap-up (NCC): the call is over, the summary service runs, then the
 // agent picks a disposition from the campaign's list ----
 const WRAPUP_GRACE_NONE_MS = 20_000;     // no summary field at all on the workitem → allow after this
-const WRAPUP_GRACE_PENDING_MS = 120_000; // summary still "pending" after this → allow, with a warning
+const WRAPUP_GRACE_PENDING_MS = 75_000;  // summary still "pending" after this → allow, with a warning
 const wiSeenAt = new Map();
 function summaryLabel(w) {
   const st = w.summary ? w.summary.status : 'none';
@@ -575,8 +576,8 @@ function canDispose(w) {
   const since0 = Date.now() - Math.min(wiSeenAt.get(w.id), w.ended || Infinity);
   const st = w.summary ? w.summary.status : 'none';
   if (st === 'ready' || st === 'failed') return { ok: true };
-  if (st === 'pending') return since0 > WRAPUP_GRACE_PENDING_MS ? { ok: true, note: 'summary still pending after 2 min — you can dispose anyway' } : { ok: false, note: 'waiting for the summary service…' };
-  return since0 > WRAPUP_GRACE_NONE_MS ? { ok: true, note: 'no summary field on this workitem' } : { ok: false, note: 'waiting for the summary…' };
+  if (st === 'pending') return since0 > WRAPUP_GRACE_PENDING_MS ? { ok: true, note: 'summary still pending after 75 s — you can dispose anyway' } : { ok: false, note: `waiting for the summary service… (dispose anyway in ${Math.ceil((WRAPUP_GRACE_PENDING_MS - since0) / 1000)} s)` };
+  return since0 > WRAPUP_GRACE_NONE_MS ? { ok: true, note: 'no summary field on this workitem' } : { ok: false, note: `waiting for the summary… (${Math.ceil((WRAPUP_GRACE_NONE_MS - since0) / 1000)} s)` };
 }
 function dispositionsFor(w, r) {
   const all = (r && r.dispositions) || [];
@@ -780,7 +781,7 @@ async function callAction(name, target, wiGiven) {
   if (name === 'hangup' && !confirm(`End ${desc}?`)) return;
   if (target && !target.isNumber && !confirm(`${ACTION_LABEL[name]} ${desc} → ${target.name}?`)) return;
   if (!w && !me0.workitem) showToast('No workitem for your login from /users/api/workitems yet');
-  const ctx = { campaign: (w && w.campaign) || ap().campaign || '', fromOption: prefs.fromOption || 1, priority: 3, deviceId: (w && w.device_id) || '', workitem: (w && w.id) || me0.workitem || '', callId: (w && w.call_id) || (w && w.id) || me0.workitem || '', workitemType: (w && w.type) || '', channel: me0.voice_channel || ((me0.channels || [])[0] && ((me0.channels[0].id || me0.channels[0]._id || me0.channels[0]))) || '', target: target ? target.id : '', targetName: target ? target.name : '', number: target ? normNumber(target.extension || (target.isNumber ? target.name : '')) : '', queue: (target && target.queue) || '', disposition: (target && target.disposition) || '' };
+  const ctx = { summary: (w && w.summary && w.summary.text) || null, kind: (w && w.kind) || '', campaign: (w && w.campaign) || ap().campaign || '', fromOption: prefs.fromOption || 1, priority: 3, deviceId: (w && w.device_id) || '', workitem: (w && w.id) || me0.workitem || '', callId: (w && w.call_id) || (w && w.id) || me0.workitem || '', workitemType: (w && w.type) || '', channel: me0.voice_channel || ((me0.channels || [])[0] && ((me0.channels[0].id || me0.channels[0]._id || me0.channels[0]))) || '', target: target ? target.id : '', targetName: target ? target.name : '', number: target ? normNumber(target.extension || (target.isNumber ? target.name : '')) : '', queue: (target && target.queue) || '', disposition: (target && target.disposition) || '' };
   const actionName = target && target.isNumber && name === 'transfer' ? 'transfer_number' : name;
   const account = (w && w.account) || current;
   const r = await chrome.runtime.sendMessage({ type: 'call-action', account, name: actionName, ctx }).catch((e) => ({ ok: false, error: String(e) }));
@@ -806,12 +807,13 @@ const CC_FIXES = {
   warm:       { from: '/users/api/calls/{callId}/transfer', to: '/users/api/calls/{callId}/userwarmtransfer/{target}', body: '{}' },
   conference: { from: '/users/api/calls/{callId}/conference', to: '/users/api/calls/{callId}/userconference/{target}', body: '{}' },
   unmute: { from: '/users/api/calls/{callId}/unmute', to: '/users/api/calls/muteme', method: 'DELETE', fallbackMethod: false },
+  disposition: { from: '/users/api/workitems/{workitem}/disposition', fromBody: '{"dispositionId":"{disposition}"}', to: '/users/api/workitems/{workitem}/disposition', body: '{"dispositionId":"{disposition}","id":"{disposition}","mediaType":"{kind}","summary":{summaryJson}}' },
 };
 (async () => {
   const { callActions } = await chrome.storage.local.get('callActions');
   if (!callActions) return;
   let changed = false;
-  for (const [k0, f] of Object.entries(CC_FIXES)) { const k = f.key || k0; if (callActions[k] && callActions[k].path === f.from && (!f.fromMethod || (callActions[k].method || 'POST').toUpperCase() === f.fromMethod)) { callActions[k].path = f.to; if (f.method) callActions[k].method = f.method; if (f.fallbackMethod !== undefined) callActions[k].fallbackMethod = f.fallbackMethod; if (f.body !== undefined) callActions[k].body = f.body; changed = true; } }
+  for (const [k0, f] of Object.entries(CC_FIXES)) { const k = f.key || k0; if (callActions[k] && callActions[k].path === f.from && (!f.fromMethod || (callActions[k].method || 'POST').toUpperCase() === f.fromMethod) && (!f.fromBody || callActions[k].body === f.fromBody)) { callActions[k].path = f.to; if (f.method) callActions[k].method = f.method; if (f.fallbackMethod !== undefined) callActions[k].fallbackMethod = f.fallbackMethod; if (f.body !== undefined) callActions[k].body = f.body; changed = true; } }
   for (const k of Object.keys(CC_SUGGESTED)) if (!callActions[k]) { callActions[k] = CC_SUGGESTED[k]; changed = true; }
   for (const k of ['warm_number', 'conference_number', 'complete', 'voicemail']) if (callActions[k]) { delete callActions[k]; changed = true; }
   if (callActions.transfer_number && /\/transfer\/\{number\}$/.test(callActions.transfer_number.path)) { callActions.transfer_number = CC_SUGGESTED.transfer_number; changed = true; }
@@ -829,7 +831,8 @@ const CC_SUGGESTED = {
   dtmf:       { method: 'POST', path: '/users/api/calls/{callId}/dtmf/{digits}', body: '{}', fallbackMethod: false },
   record:     { method: 'POST', path: '/users/api/calls/{callId}/record', body: '{}', fallbackMethod: false },
   record_stop:{ method: 'DELETE', path: '/users/api/calls/{callId}/record', body: '', fallbackMethod: false },
-  disposition:{ method: 'POST', path: '/users/api/workitems/{workitem}/disposition', body: '{"dispositionId":"{disposition}"}', fallbackMethod: false },
+  // body as the NCC desktop sends it (HAR): the disposition's id plus the summary text; dispositionId kept for the documented form
+  disposition:{ method: 'POST', path: '/users/api/workitems/{workitem}/disposition', body: '{"dispositionId":"{disposition}","id":"{disposition}","mediaType":"{kind}","summary":{summaryJson}}', fallbackMethod: false },
   transfer:          { method: 'POST', path: '/users/api/calls/{callId}/usertransfer/{target}', body: '{}' },
   transfer_number:   { method: 'POST', path: '/users/api/calls/{callId}/externaltransfer', body: '{"number":{numberJson},"campaignId":"{campaign}"}', fallbackMethod: false },
   transfer_queue:    { method: 'POST', path: '/users/api/calls/{callId}/queuetransfer/{queue}', body: '{"priority":{priority}}', fallbackMethod: false },
