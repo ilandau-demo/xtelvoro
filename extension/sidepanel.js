@@ -332,8 +332,8 @@ function personRow(u, q) {
 function allEngagements() {
   const out = [];
   for (const id of accounts.map((a) => a.id)) {
-    const s = teams[id]; const me0 = s && s.me; if (!me0 || !me0.on_call) continue;
-    const wis = me0.workitems && me0.workitems.length ? me0.workitems : (me0.workitem ? [{ id: me0.workitem, type: 'voice', icon: '📞', remote: null }] : []);
+    const s = teams[id]; const me0 = s && s.me; if (!me0 || !(me0.on_call || (me0.workitems && me0.workitems.length))) continue;
+    const wis = me0.workitems && me0.workitems.length ? me0.workitems : (me0.workitem && me0.on_call ? [{ id: me0.workitem, type: 'voice', icon: '📞', remote: null }] : []);
     for (const w of wis) out.push(Object.assign({}, w, { account: id }));
   }
   return out;
@@ -341,7 +341,7 @@ function allEngagements() {
 function meOf(w) { const s = w && teams[w.account]; return s && s.me ? s.me : (snap && snap.me); }
 function renderCallPanel() {
   const wis = allEngagements().map(applyOverride).filter(Boolean);
-  const onCall = wis.length > 0 || Object.values(teams).some((s) => s && s.me && s.me.on_call);
+  const onCall = wis.length > 0 || Object.values(teams).some((s) => s && s.me && (s.me.on_call || s.me.wrapup));
   document.body.classList.toggle('oncall', onCall);
   $('#call').hidden = !onCall;
   if (onCall) renderEngagements(wis);
@@ -543,7 +543,9 @@ const wiOverride = new Map();
 function applyOverride(w) {
   const o = wiOverride.get(w.id);
   if (!o) return w;
-  if (o.gone) { if (Date.now() - o.at > 45000) wiOverride.delete(w.id); else return null; }
+  // "gone" hides a card the moment an action ends it; a hang-up that turns into
+  // a wrap-up card (NCC) must show again, a disposition must not
+  if (o.gone) { if ((o.unlessWrapup && w.wrapup) || Date.now() - o.at > 45000) wiOverride.delete(w.id); else return null; }
   const fresh = Object.assign({}, w);
   let keep = false;
   for (const k of ['on_hold', 'muted', 'recording']) if (o[k] !== undefined) { if (w[k] === o[k] || Date.now() - o.at > 45000) delete o[k]; else { fresh[k] = o[k]; keep = true; } }
@@ -553,14 +555,50 @@ function applyOverride(w) {
 function setOverride(id, patch) { wiOverride.set(id, Object.assign(wiOverride.get(id) || {}, patch, { at: Date.now() })); }
 function wiLabel(w) {
   const who = w.contact || w.number || w.email || w.remote || 'Unknown contact';
-  const bits = [w.consult ? 'CONSULT' : null, w.type ? w.type.toUpperCase() : null, w.direction, w.contact && w.number ? w.number : null, w.contact && w.email ? w.email : null, w.location, w.subject, w.on_hold ? 'ON HOLD' : null, w.muted ? 'muted' : null, w.recording ? 'rec' : null, w.started ? since(w.started) : null].filter(Boolean);
+  const bits = w.wrapup
+    ? ['WRAP-UP', w.type ? w.type.toUpperCase() : null, w.direction, w.contact && w.number ? w.number : null, summaryLabel(w), w.ended ? 'ended ' + since(w.ended) : null].filter(Boolean)
+    : [w.consult ? 'CONSULT' : null, w.type ? w.type.toUpperCase() : null, w.direction, w.contact && w.number ? w.number : null, w.contact && w.email ? w.email : null, w.location, w.subject, w.on_hold ? 'ON HOLD' : null, w.muted ? 'muted' : null, w.recording ? 'rec' : null, w.started ? since(w.started) : null].filter(Boolean);
   return { who, meta: bits.join(' · ') };
+}
+// ---- wrap-up (NCC): the call is over, the summary service runs, then the
+// agent picks a disposition from the campaign's list ----
+const WRAPUP_GRACE_NONE_MS = 20_000;     // no summary field at all on the workitem → allow after this
+const WRAPUP_GRACE_PENDING_MS = 120_000; // summary still "pending" after this → allow, with a warning
+const wiSeenAt = new Map();
+function summaryLabel(w) {
+  const st = w.summary ? w.summary.status : 'none';
+  return st === 'ready' ? 'summary ready' : st === 'pending' ? 'summary generating…' : st === 'failed' ? 'summary failed' : 'no summary service';
+}
+function canDispose(w) {
+  if (!w.wrapup) return { ok: true };
+  if (!wiSeenAt.has(w.id)) wiSeenAt.set(w.id, Date.now());
+  const since0 = Date.now() - Math.min(wiSeenAt.get(w.id), w.ended || Infinity);
+  const st = w.summary ? w.summary.status : 'none';
+  if (st === 'ready' || st === 'failed') return { ok: true };
+  if (st === 'pending') return since0 > WRAPUP_GRACE_PENDING_MS ? { ok: true, note: 'summary still pending after 2 min — you can dispose anyway' } : { ok: false, note: 'waiting for the summary service…' };
+  return since0 > WRAPUP_GRACE_NONE_MS ? { ok: true, note: 'no summary field on this workitem' } : { ok: false, note: 'waiting for the summary…' };
+}
+function dispositionsFor(w, r) {
+  const all = (r && r.dispositions) || [];
+  const camp = ((r && r.campaigns) || []).find((c) => c.id === w.campaign);
+  if (camp && camp.dispositions && camp.dispositions.length) { const set = new Set(camp.dispositions); const l = all.filter((d) => set.has(d.id)); if (l.length) return { list: l, how: 'campaign' }; }
+  const byD = all.filter((d) => d.campaigns && d.campaigns.includes(w.campaign));
+  if (byD.length) return { list: byD, how: 'campaign' };
+  const byM = all.filter((d) => !d.media || String(d.media).toLowerCase() === w.type);
+  return { list: byM.length ? byM : all, how: 'all' };
+}
+const chosenDispo = new Map();   // workitem id -> disposition picked in the card
+async function disposeWi(w, dispositionId, name) {
+  if (!dispositionId) { showToast('Pick a disposition'); return; }
+  await callAction('disposition', { name: name || dispositionId, id: '', disposition: dispositionId, isNumber: true }, w);
 }
 function renderEngagements(wis) {
   if (!wis.find((w) => w.id === selectedWi)) selectedWi = wis[0] ? wis[0].id : null;
-  const sig = JSON.stringify([wis, selectedWi, accounts.length, Math.floor(Date.now() / 60000)]);
+  for (const w of wis) if (w.wrapup && !refsBy[w.account]) loadRefs(false, w.account).then(() => { lastWiSig = ''; renderCallPanel(); });
+  const sig = JSON.stringify([wis, selectedWi, accounts.length, Math.floor(Date.now() / 60000), wis.map((w) => [canDispose(w), chosenDispo.get(w.id) || '', !!refsBy[w.account]])]);
   const onCallAcct = accounts.find((a) => teams[a.id] && teams[a.id].me && teams[a.id].me.on_call);
-  $('#callTitle').textContent = wis.length > 1 ? `${wis.length} active engagements` : (wis.length ? 'Active engagement' : 'On a call');
+  const live = wis.filter((w) => !w.wrapup).length, wrap = wis.length - live;
+  $('#callTitle').textContent = wis.length > 1 ? `${wis.length} engagements${wrap ? ` · ${wrap} in wrap-up` : ''}` : (wis.length ? (wrap ? 'Wrap-up' : 'Active engagement') : 'On a call');
   $('#callState').textContent = wis.length ? '' : ((onCallAcct && teams[onCallAcct.id].me.raw_status) || '') + ' · no workitem yet' + (accounts.length > 1 && onCallAcct ? ` (${acctLabel(onCallAcct.id)})` : '');
   $('#callHint').hidden = wis.length < 2;
   if (sig === lastWiSig) return; lastWiSig = sig;
@@ -568,11 +606,17 @@ function renderEngagements(wis) {
   for (const w of wis) {
     const { who, meta } = wiLabel(w);
     const tag = accounts.length > 1 ? `<span class="acctTag" title="Account">${esc(acctLabel(w.account))}</span>` : '';
-    const d = document.createElement('div'); d.className = 'wi' + (w.id === selectedWi ? ' sel' : '') + (w.consult ? ' consult' : '');
+    const d = document.createElement('div'); d.className = 'wi' + (w.id === selectedWi ? ' sel' : '') + (w.consult ? ' consult' : '') + (w.wrapup ? ' wrapup' : '');
     d.innerHTML = `<span class="radio"></span><span class="wicon" title="${esc(w.type || '')}">${w.icon || '🔹'}</span>
       <span class="wbody"><div class="who">${tag}${esc(who)}</div><div class="meta">${esc(meta)}${meta ? ' · ' : ''}#${esc(String(w.id).slice(-6))} · tap for details</div></span>
-      <span class="wacts">${w.type === 'voice' ? `<button data-act="${w.on_hold ? 'resume' : 'hold'}" class="${w.on_hold ? 'on' : ''}">${w.on_hold ? 'Resume' : 'Hold'}</button><button data-act="${w.muted ? 'unmute' : 'mute'}" class="${w.muted ? 'on' : ''}">${w.muted ? 'Unmute' : 'Mute'}</button>` : `<button data-text title="Open in Text">💬 Reply</button>`}<button data-menu title="More">⋯</button>
-        <span class="menu">${w.type === 'voice' ? `<button data-x="transfer">⇥ Transfer to number…</button><button data-x="transfer_queue">⇥ Transfer to queue…</button><button data-x="warm">⇆ Warm transfer to number…</button><button data-x="conference">⊕ Conference a number…</button><button data-x="${w.recording ? 'record_stop' : 'record'}">${w.recording ? '⏺ Stop recording' : '⏺ Record'}</button><button data-x="tones">🔢 Send tones (keypad)</button>` : ''}<button data-x="disposition">✔ Wrap up / disposition…</button><button data-x="hangup" class="danger">⏹ End engagement</button></span></span>`;
+      <span class="wacts">${w.wrapup ? wrapupControls(w) : (w.type === 'voice' ? `<button data-act="${w.on_hold ? 'resume' : 'hold'}" class="${w.on_hold ? 'on' : ''}">${w.on_hold ? 'Resume' : 'Hold'}</button><button data-act="${w.muted ? 'unmute' : 'mute'}" class="${w.muted ? 'on' : ''}">${w.muted ? 'Unmute' : 'Mute'}</button>` : `<button data-text title="Open in Text">💬 Reply</button>`)}<button data-menu title="More">⋯</button>
+        <span class="menu">${w.type === 'voice' && !w.wrapup ? `<button data-x="transfer">⇥ Transfer to number…</button><button data-x="transfer_queue">⇥ Transfer to queue…</button><button data-x="warm">⇆ Warm transfer to number…</button><button data-x="conference">⊕ Conference a number…</button><button data-x="${w.recording ? 'record_stop' : 'record'}">${w.recording ? '⏺ Stop recording' : '⏺ Record'}</button><button data-x="tones">🔢 Send tones (keypad)</button>` : ''}<button data-x="disposition">${w.wrapup ? '✔ Dispose now (skip the wait)…' : '✔ Wrap up / disposition…'}</button>${w.wrapup ? '' : '<button data-x="hangup" class="danger">⏹ End engagement</button>'}</span></span>`;
+    const dsel = d.querySelector('select[data-dispo]');
+    if (dsel) {
+      dsel.addEventListener('click', (e) => e.stopPropagation());
+      dsel.addEventListener('change', (e) => { e.stopPropagation(); chosenDispo.set(w.id, dsel.value); selectedWi = w.id; lastWiSig = ''; renderCallPanel(); });
+      d.querySelector('[data-dispose]').addEventListener('click', (e) => { e.stopPropagation(); selectedWi = w.id; disposeWi(w, dsel.value, dsel.options[dsel.selectedIndex] && dsel.options[dsel.selectedIndex].textContent); });
+    }
     d.addEventListener('click', () => { selectedWi = w.id; renderCallPanel(); });
     d.querySelector('.wbody').addEventListener('click', (e) => { e.stopPropagation(); selectedWi = w.id; renderCallPanel(); openWorkitem(w); });
     for (const b of d.querySelectorAll('button[data-act]')) b.addEventListener('click', (e) => { e.stopPropagation(); selectedWi = w.id; callAction(b.dataset.act, null, w); });
@@ -593,6 +637,16 @@ function renderEngagements(wis) {
   }
 }
 
+function wrapupControls(w) {
+  const r = refsBy[w.account];
+  const gate = canDispose(w);
+  if (!r) return `<span class="small muted">loading dispositions…</span><button data-dispose disabled>Dispose</button><select data-dispo hidden></select>`;
+  const { list, how } = dispositionsFor(w, r);
+  const camp = (r.campaigns || []).find((c) => c.id === w.campaign);
+  const chosen = chosenDispo.get(w.id) || '';
+  const opts = `<option value="">${esc(how === 'campaign' ? `Disposition (${camp ? camp.name : 'campaign'})…` : 'Disposition…')}</option>` + list.map((d) => `<option value="${esc(d.id)}" ${d.id === chosen ? 'selected' : ''}>${esc(d.name)}${d.code != null ? ` (${esc(d.code)})` : ''}</option>`).join('');
+  return `<select data-dispo title="${esc(how === 'campaign' ? 'Dispositions of this campaign' : 'All dispositions (the campaign lists none of its own)')}">${opts}</select><button data-dispose class="${gate.ok ? 'primary' : ''}" ${gate.ok && chosen ? '' : 'disabled'} title="${esc(gate.note || (chosen ? 'Dispose this engagement' : 'Pick a disposition first'))}">${gate.ok ? 'Dispose' : '⏳ Dispose'}</button>`;
+}
 document.addEventListener('click', () => { for (const m of document.querySelectorAll('.wi .menu.open')) m.classList.remove('open'); });
 function askNumber(action, w) {
   const d = $('#xdlg');
@@ -620,6 +674,7 @@ function openWorkitem(w) {
     ['Contact', w.contact], ['Number', w.number], ['Email', w.email], ['Caller ID', w.caller_id], ['From', w.from], ['To', w.to], ['Location', w.location], ['Subject', w.subject],
     ['Started', fmt(w.started)], ['Contact ID', w.contact_id, 'mono'], ['Conversation', w.conversation_id, 'mono'], ['Campaign', w.campaign, 'mono'], ['Queue', w.queue, 'mono'],
     ['Allowed actions', w.actions ? w.actions.join(', ') : ''], ['Owner', w.agent || w.owner], ['Device', w.device_id ? `${w.device_id} (${w.device_type || '?'})` : '', 'mono'],
+    ['Wrap-up', w.wrapup ? `${summaryLabel(w)}${w.summary && w.summary.path ? ' (field ' + w.summary.path + ')' : ''} · ${canDispose(w).ok ? 'disposition allowed' : canDispose(w).note}` : ''], ['Summary', w.summary && w.summary.text],
   ].filter(([, v]) => v);
   $('#wdFields').innerHTML = rows.map(([k, v, cls]) => `<span class="k">${esc(k)}</span><span class="${cls || ''}">${esc(v)}</span>`).join('');
   $('#wdRaw').textContent = '';
@@ -645,7 +700,7 @@ async function loadRefs(force, id) {
 }
 async function pickFromList(action, w) {
   const refs = await loadRefs(false, w.account);
-  const list = action === 'transfer_queue' ? refs.queues : refs.dispositions;
+  const list = action === 'transfer_queue' ? refs.queues : dispositionsFor(w, refs).list;
   const d = $('#pickdlg');
   $('#pickTitle').textContent = action === 'transfer_queue' ? 'Transfer to queue' : 'Wrap up with disposition';
   $('#pickWho').textContent = `${(w.type || '').toUpperCase()} with ${w.contact || w.number || w.remote || 'unknown contact'}`;
@@ -733,7 +788,7 @@ async function callAction(name, target, wiGiven) {
   if (r && r.ok && w) {
     const patch = { hold: { on_hold: true }, resume: { on_hold: false }, mute: { muted: true }, unmute: { muted: false }, record: { recording: true }, record_stop: { recording: false } }[name];
     if (patch) { setOverride(w.id, patch); lastWiSig = ''; renderCallPanel(); }
-    if (['hangup', 'transfer', 'transfer_number', 'transfer_queue', 'disposition'].includes(name)) { setOverride(w.id, { gone: true }); lastWiSig = ''; renderCallPanel(); }
+    if (['hangup', 'transfer', 'transfer_number', 'transfer_queue', 'disposition'].includes(name)) { setOverride(w.id, { gone: true, unlessWrapup: name === 'hangup' }); lastWiSig = ''; renderCallPanel(); }
   }
   if (r && r.ok) showToast(`${ACTION_LABEL[name]}${target ? ' → ' + target.name : ''}: OK`);
   else showToast(`${ACTION_LABEL[name]} failed: ${r && (r.error || ('HTTP ' + r.status + ' ' + (r.body || '')))}`);
@@ -1032,14 +1087,15 @@ $('#sayEdit').addEventListener('click', () => {
 async function speakNow() {
   const text = $('#sayText').value.trim(); if (!text) { showToast('Type something to say'); return; }
   $('#sayState').textContent = 'synthesising…'; $('#sayState').className = 'small muted';
-  const r = await chrome.runtime.sendMessage({ type: 'voice-say', text }).catch((e) => ({ ok: false, error: String(e) }));
+  const account = (selectedEngagement() || {}).account || current;
+  const r = await chrome.runtime.sendMessage({ type: 'voice-say', text, account }).catch((e) => ({ ok: false, error: String(e) }));
   if (!r || !r.ok) { $('#sayState').textContent = r && r.error ? r.error : 'failed'; showToast('Speak failed: ' + (r && r.error)); return; }
-  $('#sayState').textContent = r.hooked ? 'speaking into the call' : 'speaking — mic not hooked yet (reload the desktop tab, then answer/place a call)'; $('#sayState').className = 'small ' + (r.hooked ? 'on' : 'muted');
+  $('#sayState').textContent = r.hooked ? `speaking into the call (${r.app || 'desktop'} tab)` : `speaking — mic not hooked yet in the ${r.app || 'desktop'} tab (reload it, then answer/place a call)`; $('#sayState').className = 'small ' + (r.hooked ? 'on' : 'muted');
   addTranscript('said', text);
 }
 $('#sayGo').addEventListener('click', speakNow);
 $('#sayText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); speakNow(); } });
-$('#sayStop').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'voice-stop' }));
+$('#sayStop').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'voice-stop', account: (selectedEngagement() || {}).account || current }));
 $('#sayTest').addEventListener('click', async () => {
   const text = $('#sayText').value.trim() || 'This is a test of the XTelvoro voice.';
   $('#sayState').textContent = 'synthesising…';
@@ -1049,10 +1105,15 @@ $('#sayTest').addEventListener('click', async () => {
 });
 function addTranscript(kind, text) { /* kept for a later transcript view */ }
 async function refreshVoiceHook() {
-  const st = await chrome.runtime.sendMessage({ type: 'voice-state' }).catch(() => null);
+  const st = await chrome.runtime.sendMessage({ type: 'voice-state', account: current }).catch(() => null);
   const el = $('#voiceHook'); if (!el) return;
-  if (!st || !st.tab) { el.textContent = 'Desktop tab: not detected.'; return; }
-  el.textContent = `Desktop tab: detected${st.tab.hooked ? `, microphone hooked (${st.tab.hooked})` : ', microphone not hooked yet — it hooks when the desktop next opens the mic (place or answer a call)'}.`;
+  if (!st) { el.textContent = 'Desktop tab: not detected.'; return; }
+  const app = st.app || 'desktop', open = st.open || '';
+  const others = (st.tabs || []).filter((t) => !st.tab || t.id !== st.tab.id).map((t) => `${t.app}${t.hooked ? ' (hooked)' : ''}`);
+  el.textContent = (st.tab
+    ? `${app} desktop tab (${open}): detected${st.tab.hooked ? `, microphone hooked (${st.tab.hooked}${st.tab.via ? ' via ' + st.tab.via : ''})` : ', microphone not hooked yet — it hooks when the desktop next opens the mic (place or answer a call)'}.`
+    : `${app} desktop tab (${open}): not detected — open ${open} in this browser and reload it once.`)
+    + (others.length ? ` Other desktop tabs seen: ${others.join(', ')}.` : '');
 }
 chrome.runtime.onMessage.addListener((m) => {
   if (m && m.type === 'voice-event') {

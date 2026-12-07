@@ -32,12 +32,16 @@ const CATALOG = [
   { _id: 's-wrap', name: 'Wrap-up', status: -2, presentToAgent: false },
 ];
 const CAMPAIGNS = [
-  { _id: 'c-out', name: 'Outbound Sales', type: 'outbound' },
+  { _id: 'c-out', name: 'Outbound Sales', type: 'outbound', dispositions: ['d-ok', 'd-cb'], summary: true },   // campaign-specific dispositions, AI summary on
   { _id: 'c-inbox-ian', name: 'Ian personal inbox', type: 'personal' },
   { _id: 'c-inbox-bob', name: 'Bob personal inbox', type: 'personal' },
+  { _id: 'c-sms', name: 'SMS campaign', type: 'sms' },
 ];
 const QUEUES = [{ _id: 'q-sales', name: 'Sales queue' }, { _id: 'q-support', name: 'Support queue' }];
-const DISPOSITIONS = [{ _id: 'd-ok', name: 'Resolved', disposition: 1 }, { _id: 'd-cb', name: 'Callback', disposition: 2 }];
+const DISPOSITIONS = [
+  { _id: 'd-ok', name: 'Resolved', disposition: 1 }, { _id: 'd-cb', name: 'Callback', disposition: 2 },
+  { _id: 'd-sms', name: 'Text handled', disposition: 3, campaignIds: ['c-sms'] }, { _id: 'd-other', name: 'Other campaign only', disposition: 4, campaignIds: ['c-other'] },
+];
 const CONTACTS = [
   { _id: 'ct-1', firstName: 'Pat', lastName: 'Customer', emails: [{ value: 'pat@example.com' }], connections: [{ type: 'primary', value: '+15550001111' }] },
   { _id: 'ct-2', firstName: 'Sam', lastName: 'Prospect', connections: [{ type: 'primary', value: '+15550002222' }] },
@@ -49,6 +53,7 @@ function fixture() {
     sessionSince: {},
     workitems: [],                                                    // raw Thrio-shaped workitems
     latest: { version: '9.9.9', zip: 'XTelvoro-Browser-Extension-9.9.9.zip', notes: 'Test build' },
+    wrapup: false,                                                    // true = NCC behaviour: hangup → wrap-up until dispositioned
     seq: 1,
   };
 }
@@ -92,6 +97,15 @@ const DESKTOP_HTML = `<!doctype html><title>NCC desktop (mock)</title><body><h1>
   navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => { window.__micStream = s; document.getElementById('st').textContent = 'mic open'; }).catch((e) => { document.getElementById('st').textContent = 'mic error ' + e.message; });
 </script>`;
 
+const DESKTOP_NCC_HTML = `<!doctype html><title>NCC desktop (mock)</title><body><h1>mock NCC agent desktop</h1><pre id="st"></pre>
+<script>
+  // older softphone stack: callback getUserMedia, then the track goes into a peer connection
+  navigator.getUserMedia({ audio: true }, (s) => {
+    const pc = new RTCPeerConnection(); window.__pc = pc;
+    for (const t of s.getAudioTracks()) pc.addTrack(t, s);
+    document.getElementById('st').textContent = 'sender: ' + pc.getSenders()[0].track.label;
+  }, (e) => { document.getElementById('st').textContent = 'mic error ' + e.message; });
+</script>`;
 function handle(req, res) {
   const u = new URL(req.url, 'http://x');
   const path = u.pathname;
@@ -110,10 +124,13 @@ function handle(req, res) {
       if (path === '/__test/workitem' && req.method === 'POST') { const owner = Object.values(USERS).find((x) => x._id === j.owner || x.username === j.owner); const w = workitem(owner, j.type || 'voice', j); return json(res, 200, w); }
       if (path.startsWith('/__test/workitem/') && req.method === 'DELETE') { dropWi(path.split('/').pop()); return json(res, 200, { ok: true }); }
       if (path === '/__test/latest') { Object.assign(S.latest, j); return json(res, 200, S.latest); }
+      if (path === '/__test/wrapup') { S.wrapup = !!j.on; return json(res, 200, { wrapup: S.wrapup }); }
+      if (path === '/__test/summary') { const w = wi(j.id); if (!w) return json(res, 404, {}); w.summaryStatus = j.status || 'COMPLETED'; w.summary = j.text ? { status: j.status || 'COMPLETED', text: j.text } : null; return json(res, 200, w); }
       return json(res, 404, { error: 'unknown test endpoint' });
     }
     // ---- public bits (no auth) ----
     if (path === '/desktop') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(DESKTOP_HTML); }
+    if (path === '/desktop-ncc') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(DESKTOP_NCC_HTML); }
     if (path === '/updates/latest.json') { LOG.push({ method: req.method, path }); return json(res, 200, S.latest); }
     if (path.startsWith('/updates/') && path.endsWith('.zip')) { LOG.push({ method: req.method, path }); res.writeHead(200, { 'Content-Type': 'application/zip' }); return res.end(Buffer.from('PK\u0005\u0006' + '\0'.repeat(18), 'binary')); }
     if (path === '/v1/audio/speech') { LOG.push({ method: req.method, path, body: j, auth: req.headers.authorization || '' }); res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(tinyWav(0.4)); }
@@ -157,7 +174,7 @@ function handle(req, res) {
       if (req.method !== 'POST' && !(op === 'record' && req.method === 'DELETE')) return json(res, 405, { error: 'method' });
       if (op === 'hold') { w.state = 'hold'; w.actualState = 'hold'; }
       else if (op === 'bridge') { w.state = 'active'; w.actualState = 'active'; }
-      else if (op === 'hangup') dropWi(w.workitemId);
+      else if (op === 'hangup') { if (S.wrapup) { w.state = 'STATE_IN_REVIEW'; w.actualState = 'STATE_IN_REVIEW'; w.terminatedAt = Date.now(); w.summaryStatus = 'IN_PROGRESS'; w.summary = null; } else dropWi(w.workitemId); }
       else if (op === 'record') w.record = req.method === 'POST';
       else if (op === 'externaltransfer') { if (!j || !j.number) return json(res, 400, { error: 'number required' }); dropWi(w.workitemId); }
       else if (op.startsWith('queuetransfer/')) { w.ownedById = null; w.queueId = m[3]; }

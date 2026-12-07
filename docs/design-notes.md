@@ -1,4 +1,4 @@
-# XTelvoro — design notes (1.2.0, 2026-12-07)
+# XTelvoro — design notes (1.2.1, 2026-12-07)
 
 Chrome/Edge MV3 extension for Nextiva Contact Center / Thrio. Started as the
 "team presence only" sibling of Telvoro with the XSI engine swapped for Thrio;
@@ -48,6 +48,31 @@ a Web Store upload strips `key` (`build.sh` does).
 - SMS: agent texts belong to the **personal-inbox campaign**; new texts default
   to `personalInboxCampaignId` (Text tab has its own campaign + sender pickers),
   replies inside an SMS engagement use that workitem's `campaignId`.
+
+## The two apps
+`background.js` `APPS`: login host `*.nextiva.io` → **NEXT** (desktop
+`next.nextiva.io`), `*.thrio.io` / `*.thrio.com` → **NCC** (desktop
+`nextiva.thrio.io`, API `api.thrio.io`); any other login host (tests) → that
+host's own origin. `appOf(account.authHost)` picks the desktop tab for
+`voice-say` / `voice-stop` / `voice-state` (messages carry `account`; the panel
+sends the selected engagement's account). Content scripts cover both apps'
+hosts; `inject.js` hooks modern + legacy getUserMedia, `addTrack`,
+`addStream`, `replaceTrack` (`state.hooks` says which fired).
+
+## NCC wrap-up
+`thrio.js`: `normState()` folds `STATE_IN_REVIEW` → `inreview`;
+`WRAPUP_STATES` (inreview, wrapup, terminated, completed, …) are kept by
+`refreshWorkitems` and summarised with `wrapup: true`, `ended`, `summary =
+summaryOf(w)` → `{status: ready|pending|failed|none, text, path}` from any key
+matching /summar/ two levels deep (status words: pending/progress/generating…
+vs done/complete/ready…). `campaigns()` keeps `dispositions` (ids), `summary`
+flag; `dispositions()` keeps `campaigns`, `media`. Snapshot `me.on_call` =
+live engagements only, `me.wrapup` = count. `sidepanel.js`:
+`dispositionsFor(w, refs)` (campaign list → dispositions naming the campaign →
+media → all), `canDispose(w)` (ready/failed → ok; pending → wait, 2 min grace;
+none → 20 s grace), `wrapupControls()` renders the select + Dispose, ⋯ has
+"Dispose now". A hang-up's `gone` override is lifted when the workitem comes
+back as wrap-up (`unlessWrapup`).
 
 ## Storage
 - `local.accounts` = `[{id, label, enabled, authHost, username, password,
@@ -113,7 +138,7 @@ a Web Store upload strips `key` (`build.sh` does).
   opens the microphone) and `tests/e2e.js` (Playwright `channel:'chromium'`,
   persistent context, `--load-extension`, fake media device; the test copy
   pre-grants the mock origin and lets both content scripts run on the mock
-  desktop page). 20 scenarios, ~1 minute, no network.
+  desktop page). 23 scenarios (two mock tenants = two apps), ~1½ minutes, no network.
 
 ## Open / ideas
 - Live confirmation of: SMS on the inbox campaign; dial, externaltransfer,

@@ -26,7 +26,7 @@ below is what the extension needs, in the shapes seen on real tenants.
 | Call | Notes |
 |---|---|
 | `GET /users/api/workitems` | `{total, objects:[…], count}` — all of my undispositioned workitems: `workitemId` = `callId` = `_id`, `channelType` (voice/sms/chat…), `type` (InboundCall/OutboundCall/AgentCall…), `state`/`actualState`, `ownedById`, `agentUsername`, `contact {firstName,lastName,emails,connections}`, `displayName`, `fromAddress`, `originalToAddress`, `callerId`, `campaignId`, `queueId`, `deviceId`, `mute`, `record`, `actions[]`, `chatMessages[]`, `clientContext`; also `currentUser` (SIP password / PIN / TURN token — never shown) |
-| `POST /users/api/workitems/{{workitemId}}/disposition` `{"dispositionId"}` | wrap-up; the workitem leaves the active list |
+| `POST /users/api/workitems/{{workitemId}}/disposition` `{"dispositionId"}` | wrap-up; the workitem leaves the active list. On NCC a finished call stays listed (state `STATE_IN_REVIEW` / terminated) until dispositioned; the call summary the service writes onto the workitem is read from any `*summar*` field (`summaryStatus`, `summary {status,text}`, `aiSummary`…) |
 
 ## Call control (confirmed from the agent desktop unless marked *doc*)
 | Action | Call |
@@ -54,7 +54,7 @@ below is what the extension needs, in the shapes seen on real tenants.
 |---|---|
 | `GET /data/api/types/campaign?rows=500` | campaign pickers (Phone / Text) |
 | `GET /data/api/types/queue?rows=500` | transfer to queue |
-| `GET /data/api/types/disposition?rows=500` | wrap-up |
+| `GET /data/api/types/disposition?rows=500` | wrap-up (a campaign's own list via `campaign.dispositions`, or `disposition.campaignIds`) |
 | `GET /data/api/types/contact?q=…&rows=30` | contact search on the Phone tab |
 
 All `/data/api/types/*` lists are `{data:[…], total}` with `start`/`rows`

@@ -88,6 +88,48 @@
     for (const k of ['currentUser', 'sipVariables', 'connectionProperties', 'tenant', 'workflowStack', 'businessEvents', 'time', 'transcriptionMessages', 'chatMessages', 'conversation']) delete o[k];
     return o;
   }
+  // Workitem states as Thrio writes them (STATE_IN_REVIEW, hold, terminated…) → one word.
+  const normState = (s) => lower(s).replace(/^state[_-]?/, '').replace(/[-_\s]/g, '');
+  const ACTIVE_STATES = new Set(['active', 'open', 'assigned', 'offered', 'ringing', 'hold', 'onhold', 'conference', 'connected', 'talking', 'dialing', 'alerting', 'inprogress']);
+  // the call is over but the workitem is still mine: NCC waits here for the
+  // AI summary, then the agent picks a disposition
+  const WRAPUP_STATES = new Set(['inreview', 'review', 'wrapup', 'wrap', 'terminated', 'completed', 'ended', 'disposition', 'dispositioning', 'aftercall', 'acw', 'hangup', 'hungup', 'closed']);
+  // Where NCC puts the call summary differs by tenant/version: look for any
+  // key containing "summar" (two levels deep) and read its state.
+  function summaryOf(w) {
+    const found = [];
+    const scan = (o, prefix, depth) => {
+      if (!o || typeof o !== 'object' || depth > 2) return;
+      for (const [k, v] of Object.entries(o)) {
+        const path = prefix ? prefix + '.' + k : k;
+        if (/summar/i.test(k)) found.push([path, v]);
+        else if (v && typeof v === 'object' && !Array.isArray(v) && depth < 2) scan(v, path, depth + 1);
+      }
+    };
+    scan(w, '', 0);
+    if (!found.length) return { status: 'none', text: null, path: null };
+    // a status-like field wins ("summaryStatus": "IN_PROGRESS"), then any text
+    const statusWord = (v) => {
+      const t = lower(typeof v === 'object' && v ? (v.status ?? v.state ?? v.summaryStatus ?? '') : v);
+      if (/pending|progress|process|generat|running|queued|wait|requested|started/.test(t)) return 'pending';
+      if (/done|complete|ready|success|finish|available|generated/.test(t)) return 'ready';
+      if (/fail|error|unavailable|skipped|none|disabled/.test(t)) return 'failed';
+      return null;
+    };
+    let text = null, status = null, path = null;
+    for (const [p, v] of found) {
+      if (v == null || v === '') { if (!status) { status = 'pending'; path = path || p; } continue; }
+      if (typeof v === 'boolean') { status = v ? 'ready' : 'pending'; path = p; continue; }
+      if (typeof v === 'string') { const sw = /status|state/i.test(p) ? statusWord(v) : null; if (sw) { status = sw; path = p; } else if (v.trim()) { text = v; path = path || p; } continue; }
+      if (typeof v === 'object') {
+        const sw = statusWord(v); if (sw) { status = sw; path = p; }
+        const t = v.text ?? v.summary ?? v.content ?? v.value ?? v.body ?? null; if (typeof t === 'string' && t.trim()) { text = t; path = path || p; }
+      }
+    }
+    if (!status) status = text ? 'ready' : 'pending';
+    if (status === 'ready' && !text) text = null;
+    return { status, text: text ? String(text).slice(0, 2000) : null, path };
+  }
   function summariseWorkitem(w) {
     const c = w.contact || {};
     const type = lower(w.channelType || w.originalType || w.media || w.channel || 'unknown');
@@ -101,8 +143,11 @@
     const started = w.assignedAt || w.dialedAt || w.createdAt || null;
     const actions = Array.isArray(w.actions) ? w.actions.map(lower) : null;
     const st = lower(w.actualState || w.state);
+    const ns = normState(w.actualState || w.state);
+    const wrapup = WRAPUP_STATES.has(ns) || !!w.inReview || !!w.wrapup;
     return {
       id: String(w.workitemId || w._id || w.id), call_id: String(w.callId || w.workitemId || w._id || w.id), type, icon: MEDIA_ICON[type] || '🔹', kind, state: st, direction,
+      wrapup, ended: wrapup ? (w.terminatedAt || w.endedAt || w.hangupAt || w.completedAt || w.modifiedAt || null) : null, summary: wrapup ? summaryOf(w) : null,
       contact: name, number: remoteAddr || primary || null, email, from: w.fromAddress || null, to: w.originalToAddress || null, caller_id: w.callerId || null,
       remote: name || remoteAddr || primary || email || null,
       subject: w.subject || (w.data && w.data.subject) || null, campaign: w.campaignId || null, queue: w.queueId || null, contact_id: w.contactId || null,
@@ -123,6 +168,8 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const b64 = (s) => btoa(unescape(encodeURIComponent(s)));
   const lower = (v) => (v == null ? '' : String(v)).toLowerCase();
+  // ids out of a list of ids / objects / a single id; null when the field is absent
+  const idList = (v) => v == null ? null : (Array.isArray(v) ? v : [v]).map((x) => x && typeof x === 'object' ? String(x._id ?? x.id ?? x.dispositionId ?? x.campaignId ?? '') : String(x)).filter(Boolean);
   // strip secrets (Azure ACS tokens, passwords) from anything we hand to the UI
   function redact(o) {
     if (!o || typeof o !== 'object') return o || null;
@@ -362,9 +409,10 @@
     }
 
     // Reference lists for the Phone / Text tabs (documented under Objects / Queue).
-    async campaigns()    { const { items } = await this.getAll('/data/api/types/campaign', { rows: 500 }); return items.filter((c) => c && !c.deletedAt).map((c) => ({ id: String(c._id), name: nameOf(c), type: c.type || c.campaignType || '' })); }
+    // campaigns may list their own dispositions (ids or objects); dispositions may list their campaigns
+    async campaigns()    { const { items } = await this.getAll('/data/api/types/campaign', { rows: 500 }); return items.filter((c) => c && !c.deletedAt).map((c) => ({ id: String(c._id), name: nameOf(c), type: c.type || c.campaignType || '', dispositions: idList(c.dispositions ?? c.dispositionIds ?? c.dispositionList ?? (c.settings && (c.settings.dispositions ?? c.settings.dispositionIds)) ?? (c.wrapup && c.wrapup.dispositions)), summary: !!(c.summary ?? c.aiSummary ?? c.callSummary ?? (c.settings && (c.settings.summary ?? c.settings.aiSummary))) })); }
     async queuesList()   { const { items } = await this.getAll('/data/api/types/queue', { rows: 500 }); return items.filter((q) => q && !q.deletedAt).map((q) => ({ id: String(q._id), name: nameOf(q) })); }
-    async dispositions() { const { items } = await this.getAll('/data/api/types/disposition', { rows: 500 }); return items.filter((d) => d && !d.deletedAt).map((d) => ({ id: String(d._id), name: nameOf(d), code: d.disposition ?? d.code ?? null })); }
+    async dispositions() { const { items } = await this.getAll('/data/api/types/disposition', { rows: 500 }); return items.filter((d) => d && !d.deletedAt).map((d) => ({ id: String(d._id), name: nameOf(d), code: d.disposition ?? d.code ?? null, campaigns: idList(d.campaignIds ?? d.campaigns ?? d.campaignId ?? (d.settings && d.settings.campaigns)), media: d.mediaType ?? d.channelType ?? d.media ?? null })); }
     async contactsSearch(q) { const body = await this.get('/data/api/types/contact', { q: q || '*', rows: 30, start: 0 }); const { items } = unwrapList(body); return items.map((c) => ({ id: String(c._id), name: c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || c._id, email: c.email || (Array.isArray(c.emails) && c.emails[0] && c.emails[0].value) || '', phones: (Array.isArray(c.connections) ? c.connections.map((x) => x.value) : []).concat(c.phone ? [c.phone] : []).filter(Boolean) })); }
 
     // GET against an absolute URL (clientLocation etc.) with the token header.
@@ -425,8 +473,9 @@
       for (const p of this.people.values()) p.workitems = [];
       for (const w of items) {
         if (!w || typeof w !== 'object') continue;
-        const st = lower(w.actualState || w.state);
-        if (st && !['active', 'open', 'assigned', 'offered', 'ringing', 'hold', 'onhold', 'conference'].includes(st) && w.isOpen !== true) continue;
+        const ns = normState(w.actualState || w.state);
+        // keep live engagements and wrap-up ones (the API only lists undispositioned workitems)
+        if (ns && !ACTIVE_STATES.has(ns) && !WRAPUP_STATES.has(ns) && w.isOpen !== true && !w.inReview) continue;
         const p = (w.ownedById && this.people.get(String(w.ownedById))) || (w.userId && this.people.get(String(w.userId))) || byUsername.get(lower(w.agentUsername));
         if (!p) continue;
         p.workitems.push(summariseWorkitem(w));
@@ -713,7 +762,8 @@
       const myWis = mePerson && Array.isArray(mePerson.workitems) ? mePerson.workitems : [];
       const feedWi = myWis[0] || null;
       const me = meUser ? Object.assign({}, meUser, {
-        on_call: !!(meUser && (CALL_STATES.has(meUser.status) || myWis.length)),
+        on_call: !!(meUser && (CALL_STATES.has(meUser.status) || myWis.some((w) => !w.wrapup))),
+        wrapup: myWis.filter((w) => w.wrapup).length,
         workitems: myWis,
         channels, voice_channel: voiceChannel,
         workitem: feedWi ? feedWi.id : (workitem && typeof workitem === 'object' ? (workitem._id || workitem.id || null) : workitem),

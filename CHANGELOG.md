@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.2.1 — 2026-12-07 — NEXT and NCC apps, NCC wrap-up
+- **Two agent desktops.** An account that logs in at `next.nextiva.io` uses
+  the **NEXT** app, one at `nextiva.thrio.io` the **NCC** app (its API at
+  `api.thrio.io`). "Say into the call" now sends the speech to the desktop tab
+  of the app the engagement's account belongs to, and the error/status lines
+  name that app ("open nextiva.thrio.io…"). ⚙ → Voice shows, per app, whether
+  the desktop tab is seen and whether its microphone is hooked (and how).
+- **Microphone hook works on either stack.** Besides
+  `navigator.mediaDevices.getUserMedia`, XTelvoro now hooks the legacy
+  callback `getUserMedia`, `RTCPeerConnection.addTrack` / `addStream` and
+  `RTCRtpSender.replaceTrack`, so whichever way the desktop hands the mic to
+  WebRTC, the call gets mic + speech. (If an NCC agent's phone is a desk phone
+  or the Connect desktop app rather than the browser, there is no browser mic
+  to speak into — the panel says so.)
+- **NCC wrap-up with dispositions.** After a call ends the engagement stays as
+  a *Wrap-up* card instead of vanishing. It lists the dispositions of the
+  workitem's **campaign** (from the campaign's own disposition list, or the
+  dispositions that name the campaign; all of them when neither exists) and
+  the **Dispose** button waits for the summary service: it stays disabled
+  while the workitem reports the summary as pending, enables once it is
+  done (or failed), and the summary text appears in the card details. If the
+  workitem has no summary field at all the button enables after 20 s; if the
+  summary is still pending after 2 min it enables with a warning. ⋯ keeps a
+  "Dispose now (skip the wait)" escape hatch. Summary detection reads any
+  workitem field containing "summar" (e.g. `summaryStatus`, `summary.status`,
+  `aiSummary`); the details dialog shows which field was used — tell me if
+  your tenant names it differently.
+- Tests: 23 scenarios (two tenants/apps, NCC-style desktop, wrap-up flow).
+
 ## 1.2.0 — 2026-12-07 — XTelvoro: accounts, Piper voice, Update now
 - **Renamed to XTelvoro.** Same extension ID (`hejpcojgiaghgfdnfpckjfhinicgloml`),
   so dropping the new zip onto `chrome://extensions` keeps every setting.

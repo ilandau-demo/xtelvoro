@@ -17,7 +17,7 @@ const mock = require('./mock_thrio');
 const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'extension');
 const results = [];
-let page, context, origin, extId, sw;
+let page, context, origin, origin2, extId, sw;   // origin2: a second tenant/app for account B
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn, { timeout = 10000, every = 200, what = 'condition' } = {}) {
   const t0 = Date.now();
@@ -29,9 +29,9 @@ async function waitFor(fn, { timeout = 10000, every = 200, what = 'condition' } 
   }
 }
 const expect = (cond, msg) => { if (!cond) throw new Error('expected ' + msg); };
-async function log() { return (await fetch(origin + '/__test/log')).json(); }
-async function ctl(p, body, method = 'POST') { return (await fetch(origin + '/__test/' + p, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json(); }
-async function logSince(n) { return (await log()).slice(n); }
+async function log(base) { return (await fetch((base || origin) + '/__test/log')).json(); }
+async function ctl(p, body, method = 'POST', base) { return (await fetch((base || origin) + '/__test/' + p, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json(); }
+async function logSince(n, base) { return (await log(base)).slice(n); }
 const find = (lines, pred) => lines.find(pred);
 const send = (msg) => page.evaluate((m) => chrome.runtime.sendMessage(m), msg);
 const local = (k) => page.evaluate((k) => chrome.storage.local.get(k), k);
@@ -42,11 +42,11 @@ async function test(name, fn) {
   catch (e) { results.push({ name, ok: false, ms: Date.now() - t0, error: String(e.stack || e) }); console.log(`  ✗ ${name}\n      ${String(e.message || e).split('\n')[0]}`); }
 }
 
-function prepareExtension(mockOrigin) {
+function prepareExtension(mockOrigin, mockOrigin2) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xtelvoro-ext-'));
   fs.cpSync(SRC, dir, { recursive: true });
   const mf = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-  mf.host_permissions = [mockOrigin + '/*', 'http://127.0.0.1/*', 'https://*.thrio.io/*', 'https://*.thrio.com/*', 'https://*.nextiva.io/*', 'https://huggingface.co/*'];
+  mf.host_permissions = [mockOrigin + '/*', mockOrigin2 + '/*', 'http://127.0.0.1/*', 'https://*.thrio.io/*', 'https://*.thrio.com/*', 'https://*.nextiva.io/*', 'https://huggingface.co/*'];
   for (const cs of mf.content_scripts) cs.matches.push('http://127.0.0.1/*');   // inject.js (MAIN world) and voicebridge.js
   fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(mf, null, 1));
   return dir;
@@ -59,9 +59,10 @@ async function openPanel() {
   await p.goto(`chrome-extension://${extId}/sidepanel.html`);
   return p;
 }
-async function addAccountViaForm(p, { label, user, pass, poll = 2 }) {
-  await p.evaluate((o) => { const s = document.querySelector('#authHost'); if (![...s.options].some((x) => x.value === o)) { const opt = document.createElement('option'); opt.value = o; opt.textContent = o; s.appendChild(opt); } }, origin);
-  await p.selectOption('#authHost', origin);
+async function addAccountViaForm(p, { label, user, pass, poll = 2, host }) {
+  host = host || origin;
+  await p.evaluate((o) => { const s = document.querySelector('#authHost'); if (![...s.options].some((x) => x.value === o)) { const opt = document.createElement('option'); opt.value = o; opt.textContent = o; s.appendChild(opt); } }, host);
+  await p.selectOption('#authHost', host);
   await p.fill('#acctLabel', label); await p.fill('#username', user); await p.fill('#password', pass);
   await p.evaluate((v) => { document.querySelector('#advanced').open = true; document.querySelector('#pollSec').value = v; }, String(poll));
   await p.click('#saveBtn');
@@ -77,7 +78,8 @@ const wis = () => page.$$eval('#wiList .wi', (els) => els.map((e) => ({ who: e.q
 
 async function main() {
   const m = await mock.start(0); origin = m.origin;
-  const ext = prepareExtension(origin);
+  const m2 = await mock.start(0); origin2 = m2.origin;
+  const ext = prepareExtension(origin, origin2);
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'xtelvoro-profile-'));
   context = await chromium.launchPersistentContext(userData, {
     channel: 'chromium', headless: true, acceptDownloads: true,
@@ -85,7 +87,7 @@ async function main() {
   });
   sw = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   extId = new URL(sw.url()).host;
-  console.log(`mock tenant ${origin} · extension ${extId}`);
+  console.log(`mock tenants ${origin} + ${origin2} · extension ${extId}`);
   page = await openPanel();
 
   await test('product is XTelvoro everywhere the user can see it', async () => {
@@ -255,6 +257,48 @@ async function main() {
     await page.click('.tabs button[data-tab="team"]');
   });
 
+  await test('NCC wrap-up: after hang-up the card waits for the summary, lists the campaign\'s dispositions, then disposes', async () => {
+    await ctl('wrapup', { on: true });
+    await ctl('status', { user: 'u-ian', code: -3 });
+    const w = await ctl('workitem', { owner: 'u-ian', type: 'voice', name: 'Pat Customer', from: '+15550001111', campaignId: 'c-out' });
+    await waitFor(async () => (await wis()).some((x) => x.meta.includes('#' + w.workitemId.slice(-6))), { what: 'engagement' });
+    await page.click('#wiList .wi [data-menu]');
+    await page.click('#wiList .wi .menu button[data-x="hangup"]');
+    const card = await waitFor(async () => { const l = await wis(); return l.find((x) => /WRAP-UP/.test(x.meta)) || null; }, { what: 'wrap-up card' });
+    expect(/summary generating/.test(card.meta), 'summary pending shown: ' + card.meta);
+    const gate = () => page.$eval('#wiList .wi.wrapup button[data-dispose]', (b) => ({ disabled: b.disabled, text: b.textContent, title: b.title }));
+    expect((await gate()).disabled && /waiting/.test((await gate()).title), 'Dispose disabled while the summary runs');
+    const opts = await waitFor(() => page.$$eval('#wiList .wi.wrapup select[data-dispo] option', (os) => os.length > 1 ? os.map((o) => o.textContent) : null), { what: 'disposition options' });
+    expect(opts[0].includes('Outbound Sales') && opts.some((o) => o.startsWith('Resolved')) && opts.some((o) => o.startsWith('Callback')), 'campaign dispositions: ' + opts);
+    expect(!opts.some((o) => /Text handled|Other campaign/.test(o)), 'other campaigns\' dispositions hidden');
+    await page.selectOption('#wiList .wi.wrapup select[data-dispo]', 'd-ok');
+    expect((await gate()).disabled, 'still gated after picking (summary pending)');
+    await ctl('summary', { id: w.workitemId, text: 'Customer asked about pricing; sent the quote.' });
+    await waitFor(async () => !(await gate()).disabled, { what: 'Dispose enabled once the summary is done' });
+    expect(/summary ready/.test((await wis()).find((x) => /WRAP-UP/.test(x.meta)).meta), 'summary ready shown');
+    await page.click('#wiList .wi.wrapup .wbody');
+    await waitFor(() => page.$eval('#wdlg', (d) => d.open), { what: 'details' });
+    const det = await page.$eval('#wdFields', (e) => e.textContent);
+    expect(det.includes('Customer asked about pricing') && det.includes('summary ready'), 'summary in details');
+    await page.evaluate(() => document.querySelector('#wdlg').close());
+    const n = (await log()).length;
+    expect((await page.$eval('#wiList .wi.wrapup select[data-dispo]', (s) => s.value)) === 'd-ok', 'choice kept across re-renders');
+    await page.click('#wiList .wi.wrapup button[data-dispose]');
+    const l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/workitems/${w.workitemId}/disposition`), { what: 'disposition request' });
+    expect(l.method === 'POST' && l.body.dispositionId === 'd-ok', 'POST disposition {dispositionId}: ' + JSON.stringify(l.body));
+    await waitFor(async () => !(await wis()).length, { what: 'card gone' });
+    await ctl('wrapup', { on: false }); await ctl('status', { user: 'u-ian', code: 0 });
+  });
+
+  await test('NCC-style desktop (legacy getUserMedia + RTCPeerConnection.addTrack) is hooked too', async () => {
+    const desk = await context.newPage();
+    await desk.goto(origin + '/desktop-ncc');
+    await waitFor(() => desk.$eval('#st', (e) => /\(XTelvoro\)$/.test(e.textContent) ? e.textContent : null), { what: 'peer connection sends the mixed track' });
+    const st = await desk.evaluate(() => ({ hooked: window.__xtelvoroVoice.hooked, hooks: window.__xtelvoroVoice.hooks }));
+    expect(st.hooked >= 1 && st.hooks.includes('getUserMedia'), 'hooked via the legacy path: ' + JSON.stringify(st));
+    await desk.close();
+  });
+
   await test('failures are logged and copyable', async () => {
     const r = await send({ type: 'call-action', name: 'hold', ctx: { callId: 'WI-nope', workitem: 'WI-nope', deviceId: 'dev-u-ian' } });
     expect(r && r.ok === false && r.status === 500, 'failed action reports status: ' + JSON.stringify(r));
@@ -319,7 +363,7 @@ async function main() {
     await waitFor(() => page.$eval('#setup', (e) => !e.hidden), { what: 'setup form' });
     expect((await page.$eval('#setupTitle', (e) => e.textContent)) === 'Add account', 'Add account title');
     expect(await page.$eval('#setupCancel', (e) => !e.hidden), 'Cancel available');
-    await addAccountViaForm(page, { label: 'Demo B', user: 'bob@demo.test', pass: 'pw-bob' });
+    await addAccountViaForm(page, { label: 'Demo B', user: 'bob@demo.test', pass: 'pw-bob', host: origin2 });
     await waitFor(() => page.$eval('#acctbar', (e) => !e.hidden), { what: 'account picker' });
     const opts = await page.$$eval('#acctSel option', (els) => els.map((e) => e.textContent));
     expect(opts.length === 2 && opts[0].startsWith('Demo A') && opts[1].startsWith('Demo B'), 'two accounts in the picker: ' + opts);
@@ -330,17 +374,50 @@ async function main() {
     await page.selectOption('#acctSel', acc.accounts[0].id);
     await waitFor(async () => { const r = await rows(); return r.length >= 3 && !r.some((x) => x.id === 'u-ian') && r.some((x) => x.id === 'u-bob'); }, { what: 'back to Ian\'s view' });
     // an engagement on Bob's login shows up while Ian is selected, tagged with the account
-    await ctl('status', { user: 'u-bob', code: -3 });
-    const wb = await ctl('workitem', { owner: 'u-bob', type: 'voice', name: 'Bob Caller', from: '+15550007777' });
+    await ctl('status', { user: 'u-bob', code: -3 }, 'POST', origin2);
+    const wb = await ctl('workitem', { owner: 'u-bob', type: 'voice', name: 'Bob Caller', from: '+15550007777' }, 'POST', origin2);
     const w = await waitFor(async () => { const w = await wis(); return w.find((x) => x.who.includes('Bob Caller')) ? w : null; }, { what: 'Bob\'s engagement' });
     expect(w.find((x) => x.who.includes('Bob Caller')).tag === 'Demo B', 'account tag on the card');
-    const n = (await log()).length;
+    const n = (await log(origin2)).length;
     await page.click('#wiList .wi button[data-act="hold"]');
-    const l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/calls/${wb.workitemId}/hold`), { what: 'hold on Bob\'s call' });
+    const l = await waitFor(async () => find(await logSince(n, origin2), (x) => x.path === `/users/api/calls/${wb.workitemId}/hold`), { what: 'hold on Bob\'s call (second tenant)' });
     expect(l.user === 'u-bob' && l.headers.deviceid === 'dev-u-bob', 'hold sent with Bob\'s token and device');
     const cc = await page.$eval('#ccLog', (e) => e.textContent);
     expect(/\[Demo B\] Hold/.test(cc), 'log names the account: ' + cc.split('\n')[0]);
-    await ctl('workitem/' + wb.workitemId, null, 'DELETE'); await ctl('status', { user: 'u-bob', code: 0 });
+    await ctl('workitem/' + wb.workitemId, null, 'DELETE', origin2); await ctl('status', { user: 'u-bob', code: 0 }, 'POST', origin2);
+  });
+
+  await test('two apps: speech goes to the desktop tab of the app the engagement\'s account logs in to', async () => {
+    const deskA = await context.newPage(); await deskA.goto(origin + '/desktop');
+    const deskB = await context.newPage(); await deskB.goto(origin2 + '/desktop');
+    for (const d of [deskA, deskB]) await waitFor(() => d.evaluate(() => window.__xtelvoroVoice && window.__xtelvoroVoice.hooked >= 1), { what: 'mic hooked' });
+    await ctl('status', { user: 'u-ian', code: -3 }); await ctl('status', { user: 'u-bob', code: -3 }, 'POST', origin2);
+    const wa = await ctl('workitem', { owner: 'u-ian', type: 'voice', name: 'A Caller', from: '+15550001001' });
+    const wb = await ctl('workitem', { owner: 'u-bob', type: 'voice', name: 'B Caller', from: '+15550002002' }, 'POST', origin2);
+    await waitFor(async () => (await wis()).length === 2, { what: 'both engagements' });
+    const plays = () => Promise.all([deskA, deskB].map((d) => d.evaluate(() => window.__xtelvoroVoice.plays)));
+    // select B's card, speak → B's app tab
+    await page.click(`#wiList .wi:has(.meta:text-matches("#${wb.workitemId.slice(-6)}")) .wicon`);
+    await page.click('.tabs button[data-tab="phone"]');
+    await page.fill('#sayText', 'Hello B'); await page.click('#sayGo');
+    await waitFor(async () => (await plays())[1] === 1, { what: 'B\'s desktop played' });
+    expect((await plays())[0] === 0, 'A\'s desktop silent');
+    expect(/speaking into the call/.test(await page.$eval('#sayState', (e) => e.textContent)), 'state line');
+    // select A's card, speak → A's app tab
+    await page.click(`#wiList .wi:has(.meta:text-matches("#${wa.workitemId.slice(-6)}")) .wicon`);
+    await page.fill('#sayText', 'Hello A'); await page.click('#sayGo');
+    await waitFor(async () => (await plays())[0] === 1, { what: 'A\'s desktop played' });
+    expect((await plays())[1] === 1, 'B\'s desktop not played again');
+    // the hook status in settings names the app of the current account
+    await page.click('#gear'); await waitFor(() => page.$eval('#sdlg', (d) => d.open), { what: 'settings' });
+    const hook = await waitFor(() => page.$eval('#voiceHook', (e) => /detected/.test(e.textContent) ? e.textContent : null), { what: 'hook line' });
+    expect(/microphone hooked/.test(hook) && /Other desktop tabs seen/.test(hook), 'per-app hook status: ' + hook);
+    await page.evaluate(() => document.querySelector('#sdlg').close());
+    await page.click('.tabs button[data-tab="team"]');
+    await deskA.close(); await deskB.close();
+    await ctl('workitem/' + wa.workitemId, null, 'DELETE'); await ctl('workitem/' + wb.workitemId, null, 'DELETE', origin2);
+    await ctl('status', { user: 'u-ian', code: 0 }); await ctl('status', { user: 'u-bob', code: 0 }, 'POST', origin2);
+    await waitFor(async () => !(await wis()).length, { what: 'cleared' });
   });
 
   await test('accounts settings: disable stops that login; remove deletes it and hides the picker', async () => {
@@ -398,7 +475,7 @@ async function main() {
   });
 
   await context.close();
-  m.server.close();
+  m.server.close(); m2.server.close();
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} passed`);
   for (const f of failed) console.log(`\nFAILED: ${f.name}\n${f.error}`);

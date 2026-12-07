@@ -42,12 +42,16 @@ tabs with its channel (voice, SMS, chat…) and contact. Voice: **Hold / Resume*
 transfer to a number or a queue, warm transfer or conference with a number
 (two-step: the consult call, then *Complete transfer* / *Merge calls*),
 record, keypad tones, wrap-up/disposition, end. Tap a card for the full
-details, including the workitem ID.
+details, including the workitem ID. On NCC a finished call stays as a
+**Wrap-up** card: pick one of the campaign's dispositions and **Dispose** —
+the button waits until the call-summary service has finished.
 
 **Phone** — dialer with campaign and caller-ID pickers; the keypad sends
 touch tones while a voice engagement is selected. **Say into the call**: type a
 phrase (or tap one of your preset phrases) and the caller hears it spoken —
-XTelvoro mixes the speech into the microphone of your NCC agent desktop tab.
+XTelvoro mixes the speech into the microphone of your agent desktop tab — the
+NEXT app (next.nextiva.io) or the NCC app (nextiva.thrio.io), whichever the
+account logs in to.
 The default voice is **Piper**, free and running inside the browser; an
 OpenAI-compatible or ElevenLabs voice can be chosen instead.
 

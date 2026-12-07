@@ -207,3 +207,8 @@ body.oncall .person .callbtn, body.oncall .person .ic small { display: none; }
 .acct .st { width: 8px; height: 8px; border-radius: 50%; background: var(--off); flex: none; }
 .acct .st.live { background: var(--ok); } .acct .st.bad { background: var(--warn); }
 .wi .acctTag { font-size: 10px; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 0 5px; margin-right: 4px; vertical-align: middle; }
+
+/* wrap-up cards (NCC): disposition picker in the actions area */
+.wi.wrapup { border-style: dashed; }
+.wi .wacts select[data-dispo] { max-width: 150px; font-size: 11px; padding: 2px 4px; margin: 0; }
+.wi .wacts button[data-dispose]:disabled { opacity: .55; }

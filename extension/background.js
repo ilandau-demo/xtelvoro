@@ -136,9 +136,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'contacts') { withAccount(msg).then((account) => sendOffscreen({ type: 'contacts', account, q: msg.q })).then(sendResponse).catch(() => sendResponse([])); return true; }
   if (msg.type === 'me-session') { withAccount(msg).then((account) => sendOffscreen({ type: 'me-session', account })).then(sendResponse).catch(() => sendResponse(null)); return true; }
   if (msg.from === 'voice-tab') { voiceTabEvent(msg, _sender); return; }
-  if (msg.type === 'voice-state') { sendResponse(voiceState()); return; }
+  if (msg.type === 'voice-state') { withAccount(msg).then((id) => accountApp(id)).then((app) => sendResponse(voiceState(app))).catch(() => sendResponse(voiceState())); return true; }
   if (msg.type === 'voice-say') { voiceSay(msg).then(sendResponse); return true; }
-  if (msg.type === 'voice-stop') { voiceStop().then(sendResponse); return true; }
+  if (msg.type === 'voice-stop') { voiceStop(msg).then(sendResponse); return true; }
   if (msg.type === 'voice-test') { ttsFetch(msg.text).then((r) => sendResponse(r)).catch((e) => sendResponse({ ok: false, error: String(e.message || e) })); return true; }
   if (msg.type === 'piper-status' || msg.type === 'piper-voices' || msg.type === 'piper-download' || msg.type === 'piper-remove') { sendOffscreen(msg).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e.message || e) })); return true; }
   if (msg.type === 'check-update') { checkForUpdate(true).then(sendResponse); return true; }
@@ -284,18 +284,41 @@ const voiceTabs = new Map();   // tabId -> { hooked, at, url }
 function voiceTabEvent(m, sender) {
   if (!sender.tab) return;
   const cur = voiceTabs.get(sender.tab.id) || {};
-  voiceTabs.set(sender.tab.id, Object.assign(cur, { at: Date.now(), url: sender.tab.url, hooked: m.hooked != null ? m.hooked : cur.hooked || 0 }));
+  voiceTabs.set(sender.tab.id, Object.assign(cur, { at: Date.now(), url: sender.tab.url || cur.url, hooked: m.hooked != null ? m.hooked : cur.hooked || 0, via: m.via || cur.via || null }));
   if (m.type === 'xt-voice-started' || m.type === 'xt-voice-done') chrome.runtime.sendMessage({ type: 'voice-event', event: m }).catch(() => {});
 }
-function voiceState() {
-  const tabs = [...voiceTabs.entries()].map(([id, v]) => ({ id, hooked: v.hooked, url: v.url }));
-  const best = tabs.sort((a, b) => (b.hooked || 0) - (a.hooked || 0))[0] || null;
-  return { tabs, tab: best };
+// ---- which agent desktop an account uses ----
+// next.nextiva.io login → the NEXT app (next.nextiva.io); nextiva.thrio.io
+// login → the NCC app (nextiva.thrio.io, its API at api.thrio.io). Any other
+// login host (tests, other tenants) → that host's own origin.
+const APPS = {
+  NEXT: { name: 'NEXT', open: 'next.nextiva.io', patterns: ['https://next.nextiva.io/*', 'https://*.nextiva.io/*'], test: (h) => /(^|\.)nextiva\.io$/.test(h) },
+  NCC:  { name: 'NCC', open: 'nextiva.thrio.io', patterns: ['https://*.thrio.io/*', 'https://*.thrio.com/*'], test: (h) => /(^|\.)thrio\.(io|com)$/.test(h) },
+};
+function appOf(authHost) {
+  let host = ''; try { host = new URL(authHost || '').host; } catch {}
+  for (const a of Object.values(APPS)) if (a.test(host)) return a;
+  let origin = ''; try { origin = new URL(authHost).origin; } catch {}
+  return { name: host || 'desktop', open: host, patterns: origin ? [origin + '/*'] : [], test: (h) => h === host };
 }
-async function findVoiceTab() {
-  const s = voiceState();
+function urlApp(url) { let h = ''; try { h = new URL(url || '').host; } catch {} for (const a of Object.values(APPS)) if (a.test(h)) return a.name; return h || 'other'; }
+async function accountApp(accountId) {
+  const accounts = await getAccounts();
+  const a = accounts.find((x) => x.id === accountId) || null;
+  return appOf(a ? a.authHost : '');
+}
+function matchesApp(url, app) { let h = ''; try { h = new URL(url || '').host; } catch {} return !!h && app.test(h); }
+function voiceState(app) {
+  const tabs = [...voiceTabs.entries()].map(([id, v]) => ({ id, hooked: v.hooked, url: v.url, app: urlApp(v.url), via: v.via || null }));
+  const pool = app ? tabs.filter((t) => matchesApp(t.url, app)) : tabs;
+  const best = pool.sort((a, b) => (b.hooked || 0) - (a.hooked || 0) || (b.at || 0) - (a.at || 0))[0] || null;
+  return { tabs, tab: best, app: app ? app.name : null, open: app ? app.open : null };
+}
+async function findVoiceTab(app) {
+  const s = voiceState(app);
   if (s.tab) { try { await chrome.tabs.get(s.tab.id); return s.tab.id; } catch { voiceTabs.delete(s.tab.id); } }
-  const tabs = await chrome.tabs.query({ url: ['https://next.nextiva.io/*', 'https://*.nextiva.io/*', 'https://*.thrio.io/*'] }).catch(() => []);
+  if (!app.patterns.length) return null;
+  const tabs = await chrome.tabs.query({ url: app.patterns }).catch(() => []);
   return tabs.length ? tabs[0].id : null;
 }
 async function ttsFetch(text) {
@@ -326,19 +349,20 @@ async function ttsFetch(text) {
 }
 async function voiceSay(msg) {
   try {
-    const tabId = await findVoiceTab();
-    if (!tabId) return { ok: false, error: 'No NCC agent desktop tab found — open next.nextiva.io in this browser (reload it once after installing XTelvoro)' };
+    const app = await accountApp(await withAccount(msg));
+    const tabId = await findVoiceTab(app);
+    if (!tabId) return { ok: false, error: `No ${app.name} agent desktop tab found — open ${app.open} in this browser (reload it once after installing XTelvoro)`, app: app.name };
     const { voice = {} } = await chrome.storage.local.get('voice');
     const tts = await ttsFetch(msg.text);
     const id = 'say' + Date.now();
     const r = await chrome.tabs.sendMessage(tabId, { target: 'voice-tab', type: 'say', b64: tts.b64, id, mode: voice.mode || 'duck', monitor: !!voice.monitor }).catch((e) => ({ error: String(e.message || e) }));
     if (!r || r.error) return { ok: false, error: 'Desktop tab did not answer' + (r && r.error ? ': ' + r.error + ' (reload that tab)' : '') };
     const st = voiceTabs.get(tabId) || {};
-    return { ok: true, id, bytes: tts.bytes, hooked: st.hooked || 0, tabId };
+    return { ok: true, id, bytes: tts.bytes, hooked: st.hooked || 0, tabId, app: app.name };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 }
-async function voiceStop() {
-  const tabId = await findVoiceTab(); if (!tabId) return { ok: false };
+async function voiceStop(msg) {
+  const tabId = await findVoiceTab(await accountApp(await withAccount(msg || {}))); if (!tabId) return { ok: false };
   await chrome.tabs.sendMessage(tabId, { target: 'voice-tab', type: 'stop' }).catch(() => {});
   return { ok: true };
 }
