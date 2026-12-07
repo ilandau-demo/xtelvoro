@@ -1,0 +1,75 @@
+CHROME WEB STORE LISTING - XTelvoro, extension 1.2.0
+====================================================
+(paste these into the Developer Dashboard; steps are in STEPS.md)
+
+NAME (comes from the package's manifest - nothing to type)
+  XTelvoro
+
+SUMMARY (132 characters max; also comes from the manifest)
+  Team presence, call control, dialer, texts and speak-into-the-call for Nextiva Contact Center (Thrio), in the side panel.
+
+DESCRIPTION
+  XTelvoro puts your Nextiva Contact Center (Thrio) agent tools into the
+  browser's side panel. Sign in with your own Contact Center login - no
+  desktop app, no server of its own.
+
+  Team presence:
+  - See who is available, on a call, unavailable or offline, live
+  - Search as you type, filter by status, group people your way
+  - Ask to be told when someone becomes available (optional spoken alert)
+  - Call a teammate, or transfer / warm transfer / conference them into your call
+
+  Your engagements:
+  - Every active call, text or chat with its contact and channel
+  - Hold, mute, transfer to a number or queue, warm transfer, conference,
+    record, keypad tones, wrap-up - straight from the panel
+  - Tap any engagement for its full details
+
+  Phone and text:
+  - Dialer with campaign and caller-ID choice
+  - Type what the caller should hear: the words are spoken into the call with a
+    free voice that runs inside the browser (Piper)
+  - Reply to texts, start new ones, keep your own quick texts and phrases
+
+  Up to 8 accounts, a toolbar badge for ringing and active calls, and in-app
+  updates. Your logins stay in your browser and go only to the server you chose.
+
+CATEGORY
+  Productivity -> Communication
+
+LANGUAGE
+  English (US)
+
+SINGLE PURPOSE (Privacy tab)
+  Give Nextiva Contact Center (Thrio) agents a side panel with live team
+  presence and control of their own calls and texts, using their own login.
+
+PERMISSION JUSTIFICATIONS (Privacy tab)
+  sidePanel      - the whole user interface lives in the side panel.
+  storage        - account settings, groups, alert rules, quick texts, phrases, voice settings.
+  alarms         - periodic update check (every 6 hours).
+  notifications  - "teammate is now available", incoming-call and update notices.
+  offscreen      - keeps the presence connection and the local text-to-speech engine
+                   running while the service worker sleeps.
+  downloads      - downloads the update zip the user asked for.
+  tts            - optional spoken availability notifications.
+  Host permission (optional, https://*/*) - requested only for the login server the
+                   user enters (Thrio / Nextiva hosts), the voice provider the user
+                   configures (huggingface.co for Piper voices, or an API host), and
+                   the update source the user sets. Nothing is contacted until the
+                   user grants it.
+  Content scripts on nextiva.io / thrio.io / thrio.com - mix the spoken text into
+                   the microphone track of the agent desktop page for the active call.
+
+REMOTE CODE
+  No. Piper (text-to-speech) ships inside the package; only voice *data* files
+  are downloaded, on the user's request.
+
+DATA USAGE (Privacy tab)
+  Tick: Authentication information (the user's Contact Center login, stored
+  locally), Personal communications (texts the user sends/reads, spoken text).
+  Certify the three "not used for..." statements. Privacy policy URL:
+  https://github.com/ilandau-demo/xtelvoro-privacy
+
+VISIBILITY
+  Unlisted

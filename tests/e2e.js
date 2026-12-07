@@ -1,0 +1,407 @@
+// e2e.js — end-to-end tests for XTelvoro against the mock tenant (tests/mock_thrio.js).
+// Loads the real extension into Chromium with Playwright, drives the side panel
+// page and checks what reached the (mock) Thrio API.
+//
+//   node tests/e2e.js            (needs the bundled Playwright + Chromium; no network)
+//
+// The extension is copied to a temp dir first: the copy pre-grants the mock's
+// origin (Chrome's permission prompt cannot be clicked from a test) and lets the
+// voice content script run on the mock's /desktop page. Nothing else changes.
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { chromium } = require('playwright');
+const mock = require('./mock_thrio');
+
+const ROOT = path.resolve(__dirname, '..');
+const SRC = path.join(ROOT, 'extension');
+const results = [];
+let page, context, origin, extId, sw;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn, { timeout = 10000, every = 200, what = 'condition' } = {}) {
+  const t0 = Date.now();
+  for (;;) {
+    let v; try { v = await fn(); } catch (e) { v = null; }
+    if (v) return v;
+    if (Date.now() - t0 > timeout) throw new Error('timeout waiting for ' + what);
+    await sleep(every);
+  }
+}
+const expect = (cond, msg) => { if (!cond) throw new Error('expected ' + msg); };
+async function log() { return (await fetch(origin + '/__test/log')).json(); }
+async function ctl(p, body, method = 'POST') { return (await fetch(origin + '/__test/' + p, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json(); }
+async function logSince(n) { return (await log()).slice(n); }
+const find = (lines, pred) => lines.find(pred);
+const send = (msg) => page.evaluate((m) => chrome.runtime.sendMessage(m), msg);
+const local = (k) => page.evaluate((k) => chrome.storage.local.get(k), k);
+
+async function test(name, fn) {
+  const t0 = Date.now();
+  try { await fn(); results.push({ name, ok: true, ms: Date.now() - t0 }); console.log(`  ✓ ${name} (${Date.now() - t0} ms)`); }
+  catch (e) { results.push({ name, ok: false, ms: Date.now() - t0, error: String(e.stack || e) }); console.log(`  ✗ ${name}\n      ${String(e.message || e).split('\n')[0]}`); }
+}
+
+function prepareExtension(mockOrigin) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xtelvoro-ext-'));
+  fs.cpSync(SRC, dir, { recursive: true });
+  const mf = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  mf.host_permissions = [mockOrigin + '/*', 'http://127.0.0.1/*', 'https://*.thrio.io/*', 'https://*.thrio.com/*', 'https://*.nextiva.io/*', 'https://huggingface.co/*'];
+  for (const cs of mf.content_scripts) cs.matches.push('http://127.0.0.1/*');   // inject.js (MAIN world) and voicebridge.js
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(mf, null, 1));
+  return dir;
+}
+
+async function openPanel() {
+  const p = await context.newPage();
+  p.setDefaultTimeout(8000);
+  p.on('dialog', (d) => d.accept());
+  await p.goto(`chrome-extension://${extId}/sidepanel.html`);
+  return p;
+}
+async function addAccountViaForm(p, { label, user, pass, poll = 2 }) {
+  await p.evaluate((o) => { const s = document.querySelector('#authHost'); if (![...s.options].some((x) => x.value === o)) { const opt = document.createElement('option'); opt.value = o; opt.textContent = o; s.appendChild(opt); } }, origin);
+  await p.selectOption('#authHost', origin);
+  await p.fill('#acctLabel', label); await p.fill('#username', user); await p.fill('#password', pass);
+  await p.evaluate((v) => { document.querySelector('#advanced').open = true; document.querySelector('#pollSec').value = v; }, String(poll));
+  await p.click('#saveBtn');
+  await waitFor(() => p.$eval('#team', (el) => !el.hidden), { what: 'team view' });
+}
+async function clearIan() {
+  if (await page.$eval('#consult', (e) => !e.hidden).catch(() => false)) await page.click('#consultCancel');
+  for (const w of (await ctl('state', null, 'GET')).workitems.filter((w) => w.ownedById === 'u-ian')) await ctl('workitem/' + w.workitemId, null, 'DELETE');
+  await waitFor(async () => !(await wis()).length, { what: 'engagements cleared', timeout: 12000 });
+}
+const rows = () => page.$$eval('#list .person', (els) => els.map((e) => ({ id: e.dataset.id, name: e.querySelector('.name div').textContent, dot: e.querySelector('.dot').className.replace('dot ', ''), st: e.querySelector('.st div').textContent })));
+const wis = () => page.$$eval('#wiList .wi', (els) => els.map((e) => ({ who: e.querySelector('.who').textContent, meta: e.querySelector('.meta').textContent, tag: (e.querySelector('.acctTag') || {}).textContent || '', acts: [...e.querySelectorAll('button[data-act]')].map((b) => b.textContent), icon: e.querySelector('.wicon').textContent })));
+
+async function main() {
+  const m = await mock.start(0); origin = m.origin;
+  const ext = prepareExtension(origin);
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'xtelvoro-profile-'));
+  context = await chromium.launchPersistentContext(userData, {
+    channel: 'chromium', headless: true, acceptDownloads: true,
+    args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
+  });
+  sw = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+  extId = new URL(sw.url()).host;
+  console.log(`mock tenant ${origin} · extension ${extId}`);
+  page = await openPanel();
+
+  await test('product is XTelvoro everywhere the user can see it', async () => {
+    const mf = await send({ type: 'ping' }).catch(() => null); // no such message in background; ignore
+    const name = await page.evaluate(() => chrome.runtime.getManifest().name);
+    expect(name === 'XTelvoro', 'manifest name XTelvoro, got ' + name);
+    expect((await page.title()) === 'XTelvoro', 'page title');
+    const html = await page.content();
+    expect(!/xbert/i.test(html), 'no old product name in the panel');
+    expect(!/xbert/i.test(fs.readFileSync(path.join(SRC, 'sidepanel.js'), 'utf8')), 'no old product name in sidepanel.js');
+  });
+
+  await test('setup: first account saves, people appear with live ACD status, I am hidden, Online is the default chip', async () => {
+    expect(await page.$eval('#setup', (el) => !el.hidden), 'setup form shown first');
+    expect(await page.$eval('#setupCancel', (el) => el.hidden), 'no Cancel on the very first account');
+    await addAccountViaForm(page, { label: 'Demo A', user: 'ian@demo.test', pass: 'pw-ian' });
+    const r = await waitFor(async () => { const r = await rows(); return r.length >= 3 ? r : null; }, { what: 'people' });
+    expect(!r.some((x) => x.id === 'u-ian'), 'logged-in user hidden');
+    expect(r.find((x) => x.id === 'u-carol').dot === 'on-call', 'Carol on a call (code -3)');
+    expect(r.find((x) => x.id === 'u-bob').dot === 'available', 'Bob available');
+    expect(r.find((x) => x.id === 'u-dave').dot === 'dnd', 'Dave unavailable (code 3)');
+    expect(!r.some((x) => x.id === 'u-erin'), 'Erin (no session) hidden by the Online chip');
+    const chips = await page.$$eval('#chips .chip', (els) => els.map((e) => [e.dataset.k, e.classList.contains('on')]));
+    expect(chips[0][0] === 'online' && chips[0][1], 'Online is first and selected');
+    expect(await page.$eval('#acctbar', (el) => el.hidden), 'no account picker with a single account');
+    await page.click('#chips .chip[data-k="all"]');
+    expect((await rows()).find((x) => x.id === 'u-erin').dot === 'offline', 'Erin offline under All');
+    await page.click('#chips .chip[data-k="online"]');
+  });
+
+  await test('presence follows a status change within one poll', async () => {
+    await ctl('status', { user: 'u-dave', code: 0 });
+    await waitFor(async () => (await rows()).find((x) => x.id === 'u-dave' && x.dot === 'available'), { what: 'Dave available' });
+    await ctl('status', { user: 'u-dave', code: -3 });
+    await waitFor(async () => (await rows()).find((x) => x.id === 'u-dave' && x.dot === 'on-call'), { what: 'Dave on call' });
+  });
+
+  let wiA;
+  await test('active voice engagement: call panel with contact + type; Hold/Resume and Mute/Unmute swap at once and hit the right endpoints', async () => {
+    await ctl('status', { user: 'u-ian', code: -3 });
+    wiA = await ctl('workitem', { owner: 'u-ian', type: 'voice', name: 'Pat Customer', from: '+15550001111', contactId: 'ct-1' });
+    const w = await waitFor(async () => { const w = await wis(); return w.length ? w : null; }, { what: 'engagement card' });
+    expect(w[0].who.includes('Pat Customer'), 'contact name shown');
+    expect(/VOICE/.test(w[0].meta) && w[0].meta.includes('+15550001111'), 'type and number shown: ' + w[0].meta);
+    expect(w[0].icon === '📞', 'voice icon');
+    expect(w[0].acts.join() === 'Hold,Mute', 'Hold + Mute buttons, got ' + w[0].acts);
+    let n = (await log()).length;
+    await page.click('#wiList .wi button[data-act="hold"]');
+    await waitFor(async () => (await wis())[0].acts[0] === 'Resume', { timeout: 1500, every: 50, what: 'Resume swap right after the reply' });
+    let l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/calls/${wiA.workitemId}/hold`), { what: 'hold request' });
+    expect(l.method === 'POST' && l.headers.deviceid === 'dev-u-ian' && l.headers['nextiva-platform'] === 'next2', 'hold POST with deviceid + nextiva-platform');
+    n = (await log()).length;
+    await page.click('#wiList .wi button[data-act="resume"]');
+    await waitFor(async () => (await wis())[0].acts[0] === 'Hold', { timeout: 1500, every: 50, what: 'Hold swap' });
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/calls/${wiA.workitemId}/bridge`), { what: 'bridge request' });
+    expect(l.method === 'POST', 'resume = POST bridge');
+    n = (await log()).length;
+    await page.click('#wiList .wi button[data-act="mute"]');
+    await waitFor(async () => (await wis())[0].acts[1] === 'Unmute', { timeout: 1500, every: 50, what: 'Unmute swap' });
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls/muteme' && x.method === 'GET'), { what: 'muteme GET' });
+    expect(l.headers.deviceid === 'dev-u-ian', 'muteme carries deviceid');
+    n = (await log()).length;
+    await page.click('#wiList .wi button[data-act="unmute"]');
+    await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls/muteme' && x.method === 'DELETE'), { what: 'muteme DELETE' });
+  });
+
+  await test('tapping the engagement shows its details including the workitem id, with secrets stripped', async () => {
+    await page.click('#wiList .wi .wbody');
+    await waitFor(() => page.$eval('#wdlg', (d) => d.open), { what: 'details dialog' });
+    const txt = await page.$eval('#wdFields', (e) => e.textContent);
+    expect(txt.includes(wiA.workitemId), 'workitem id in details');
+    expect(txt.includes('VOICE') && txt.includes('Pat Customer'), 'channel + contact in details');
+    const raw = await waitFor(() => page.$eval('#wdRaw', (e) => e.textContent.length > 20 ? e.textContent : null), { what: 'raw json' });
+    expect(!/SECRET|sipPassword/.test(raw), 'no SIP secrets in the raw workitem');
+    await page.evaluate(() => document.querySelector('#wdlg').close());
+  });
+
+  await test('blind transfer to a teammate → POST usertransfer/{userId} with {}', async () => {
+    const n = (await log()).length;
+    await page.click('#list .person[data-id="u-bob"] button[data-act="transfer"]');
+    const l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/calls/${wiA.workitemId}/usertransfer/u-bob`), { what: 'usertransfer' });
+    expect(l.method === 'POST' && JSON.stringify(l.body) === '{}', 'POST with empty JSON body');
+    expect(/✓.*Transfer → Bob Baker/.test(await page.$eval('#ccLog', (e) => e.textContent)), 'success logged');
+  });
+
+  let wiB;
+  await test('warm transfer to a number: consult call (AG-) then warmtransfer [source, consult]', async () => {
+    wiB = await ctl('workitem', { owner: 'u-ian', type: 'voice', name: 'Pat Customer', from: '+15550001111', contactId: 'ct-1' });
+    await waitFor(async () => { const w = await wis(); return w.length === 1 && w[0].meta.includes('#' + wiB.workitemId.slice(-6)); }, { what: 'only the new engagement (transferred one gone)' });
+    await page.click('#wiList .wi [data-menu]');
+    await page.click('#wiList .wi .menu button[data-x="warm"]');
+    await waitFor(() => page.$eval('#xdlg', (d) => d.open), { what: 'number dialog' });
+    await page.fill('#xdNumber', '5550009999');
+    const n = (await log()).length;
+    await page.click('#xdGo');
+    const l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls' && x.method === 'POST'), { what: 'consult dial' });
+    expect(l.body.to === '+15550009999' && l.body.campaignId === 'c-out', 'dials the number on the call\'s campaign');
+    expect(l.body.clientContext && l.body.clientContext.transferContext.sourceWorkitemId === wiB.workitemId && l.body.clientContext.transferContext.transferee.id === 'ct-1', 'transferContext carries source workitem + contact: ' + JSON.stringify(l.body));
+    await waitFor(() => page.$eval('#consult', (e) => !e.hidden), { what: 'consult banner' });
+    expect((await page.$eval('#consultGo', (e) => e.textContent)) === 'Complete transfer', 'Complete transfer button');
+    const n2 = (await log()).length;
+    await page.click('#consultGo');
+    const l2 = await waitFor(async () => find(await logSince(n2), (x) => x.path === '/users/api/calls/warmtransfer'), { what: 'warmtransfer' });
+    expect(l2.body.workitems[0] === wiB.workitemId && /^AG-/.test(l2.body.workitems[1]), 'workitems [source, AG-consult]: ' + JSON.stringify(l2.body));
+  });
+
+  await test('conference a number: consult call then conferenceall {addMe, workitems:[consult, source]}', async () => {
+    await clearIan();
+    wiB = await ctl('workitem', { owner: 'u-ian', type: 'voice', name: 'Pat Customer', from: '+15550001111' });
+    await waitFor(async () => { const w = await wis(); return w.length === 1 && w[0].meta.includes('#' + wiB.workitemId.slice(-6)); }, { what: 'engagement' });
+    await page.click('#wiList .wi [data-menu]');
+    await page.click('#wiList .wi .menu button[data-x="conference"]');
+    await page.fill('#xdNumber', '5550008888');
+    const n = (await log()).length;
+    await page.click('#xdGo');
+    await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls' && x.method === 'POST' && x.body.to === '+15550008888'), { what: 'consult dial' });
+    await waitFor(() => page.$eval('#consultGo', (e) => e.textContent === 'Merge calls'), { what: 'Merge calls' });
+    const n2 = (await log()).length;
+    await page.click('#consultGo');
+    const l2 = await waitFor(async () => find(await logSince(n2), (x) => x.path === '/users/api/calls/conferenceall'), { what: 'conferenceall' });
+    const consultId = (await ctl('state', null, 'GET')).workitems.find((w) => w.originalToAddress === '+15550008888').workitemId;
+    expect(l2.body.addMe === true && l2.body.workitems[0] === consultId && l2.body.workitems[1] === wiB.workitemId, 'conferenceall body [consult, source]: ' + JSON.stringify(l2.body));
+    await clearIan();
+  });
+
+  await test('text: SMS engagement shows contact + thread; replying uses that workitem\'s campaign; a new text uses the personal inbox', async () => {
+    const sms = await ctl('workitem', { owner: 'u-ian', type: 'sms', name: 'Sam Prospect', from: '+15550002222', campaignId: 'c-sms', messages: [{ textMsg: 'Hi, is this the sales team?', fromId: '+15550002222', createdAt: Date.now() - 60000 }] });
+    const w = await waitFor(async () => { const w = await wis(); return w.find((x) => x.icon === '💬') ? w : null; }, { what: 'sms engagement' });
+    expect(w.find((x) => x.icon === '💬').who.includes('Sam Prospect') && /SMS/.test(w.find((x) => x.icon === '💬').meta), 'sms card shows type + contact');
+    await page.click('#wiList .wi button[data-text]');
+    await waitFor(() => page.$eval('#thread', (e) => e.textContent.includes('is this the sales team')), { what: 'thread' });
+    expect((await page.$eval('#smsTo', (e) => e.value)) === '+15550002222', 'number prefilled');
+    await page.fill('#smsBody', 'Yes it is — how can I help?');
+    let n = (await log()).length;
+    await page.click('#smsSend');
+    let l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/sms'), { what: 'sms request' });
+    expect(l.body.to === '+15550002222' && l.body.message === 'Yes it is — how can I help?' && l.body.campaignId === 'c-sms', 'reply on the engagement campaign: ' + JSON.stringify(l.body));
+    await waitFor(() => page.$eval('#thread', (e) => e.textContent.includes('how can I help')), { what: 'reply appears in the thread' });
+    await clearIan();
+    await page.fill('#smsTo', '5550004444'); await page.fill('#smsBody', 'New conversation');
+    n = (await log()).length;
+    await page.click('#smsSend');
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/sms' && x.body.to === '+15550004444'), { what: 'new sms' });
+    expect(l.body.campaignId === 'c-inbox-ian', 'new text goes out on the personal inbox campaign, got ' + l.body.campaignId);
+    await clearIan();
+  });
+
+  await test('quick texts are customisable presets', async () => {
+    await page.click('#presetEdit');
+    await page.fill('#prText', 'Custom one {me}\nCustom two');
+    await page.click('#prdlg button[value="save"]');
+    const b = await waitFor(() => page.$$eval('#presets button', (els) => els.length === 2 ? els.map((e) => e.textContent) : null), { what: 'presets' });
+    expect(b[1] === 'Custom two', 'preset saved');
+    await page.click('#presets button:nth-child(2)');
+    expect((await page.$eval('#smsBody', (e) => e.value)) === 'Custom two', 'preset fills the box');
+  });
+
+  await test('dialer: POST /users/api/calls with the number and the default campaign', async () => {
+    await page.click('.tabs button[data-tab="phone"]');
+    await page.fill('#dialNum', '5550003333');
+    const n = (await log()).length;
+    await page.click('#dialCall');
+    const l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls' && x.method === 'POST'), { what: 'dial' });
+    expect(l.body.to === '+15550003333' && l.body.campaignId === 'c-out' && l.body.fromAddressOption === 1, 'dial body: ' + JSON.stringify(l.body));
+    await clearIan();
+    await ctl('status', { user: 'u-ian', code: 0 });
+    await page.click('.tabs button[data-tab="team"]');
+  });
+
+  await test('failures are logged and copyable', async () => {
+    const r = await send({ type: 'call-action', name: 'hold', ctx: { callId: 'WI-nope', workitem: 'WI-nope', deviceId: 'dev-u-ian' } });
+    expect(r && r.ok === false && r.status === 500, 'failed action reports status: ' + JSON.stringify(r));
+    await page.click('#gear');
+    await waitFor(() => page.$eval('#sdlg', (d) => d.open), { what: 'settings' });
+    const t = await page.$eval('#ccLog', (e) => e.textContent);
+    expect(/✓/.test(t), 'log has successes');
+    expect(await page.$eval('#ccCopyFail', (b) => !b.disabled), 'Copy failures available');
+    await page.evaluate(() => document.querySelector('#sdlg').close());
+  });
+
+  await test('Piper is the default voice; its voice list and phonemizer work without the network', async () => {
+    await page.click('#gear'); await waitFor(() => page.$eval('#sdlg', (d) => d.open), { what: 'settings' });
+    expect((await page.$eval('#vProvider', (e) => e.value)) === 'piper', 'provider defaults to piper');
+    expect(await page.$eval('#vPiper', (e) => !e.hidden) && await page.$eval('#vOpenai', (e) => e.hidden), 'Piper fields shown, others hidden');
+    const opts = await waitFor(() => page.$$eval('#vPiperVoice option', (els) => els.length > 5 ? els.map((e) => e.value) : null), { what: 'voice list' });
+    expect(opts.includes('en_US-lessac-medium'), 'default voice listed');
+    expect((await page.$eval('#vPiperVoice', (e) => e.value)) === 'en_US-lessac-medium', 'default voice selected');
+    const st = await send({ type: 'piper-status' });
+    expect(st && st.phase === 'idle' && st.ready === false, 'piper idle until first use: ' + JSON.stringify(st));
+    const ids = await page.evaluate(async () => {
+      const lib = await import(chrome.runtime.getURL('piper/piper-bundle.js'));
+      return new Promise(async (resolve, reject) => {
+        const mod = await lib.createPiperPhonemize({ print: (d) => resolve(JSON.parse(d).phoneme_ids), printErr: (m) => reject(new Error(m)), locateFile: (u) => u.endsWith('.wasm') ? chrome.runtime.getURL('piper/piper_phonemize.wasm') : u.endsWith('.data') ? chrome.runtime.getURL('piper/piper_phonemize.data') : u });
+        mod.callMain(['-l', 'en-us', '--input', JSON.stringify([{ text: 'Hello from XTelvoro' }]), '--espeak_data', '/espeak-ng-data']);
+      });
+    });
+    expect(Array.isArray(ids) && ids.length > 10, 'phonemizer produced ids: ' + (ids && ids.length));
+    const ortOk = await page.evaluate(async () => { const m = await WebAssembly.compileStreaming(fetch(chrome.runtime.getURL('piper/ort/ort-wasm-simd.wasm'))); return !!m; });
+    expect(ortOk, 'onnxruntime wasm compiles under the extension CSP');
+    await page.evaluate(() => document.querySelector('#sdlg').close());
+  });
+
+  await test('voice: speaks into the call through the agent desktop tab (OpenAI-compatible provider against the mock)', async () => {
+    const desk = await context.newPage();
+    await desk.goto(origin + '/desktop');
+    await waitFor(() => desk.$eval('#st', (e) => e.textContent === 'mic open'), { what: 'mock desktop mic' });
+    await waitFor(() => desk.evaluate(() => window.__xtelvoroVoice && window.__xtelvoroVoice.hooked >= 1), { what: 'mic hooked by inject.js' });
+    await page.click('#gear'); await waitFor(() => page.$eval('#sdlg', (d) => d.open), { what: 'settings' });
+    await page.selectOption('#vProvider', 'openai');
+    await page.fill('#vBase', origin + '/v1'); await page.fill('#vKey', 'test-key');
+    await page.click('#vSave');
+    await waitFor(async () => ((await local('voice')).voice || {}).provider === 'openai', { what: 'voice saved' });
+    await page.evaluate(() => document.querySelector('#sdlg').close());
+    await page.click('.tabs button[data-tab="phone"]');
+    await page.fill('#sayText', 'Hello from the test');
+    const n = (await log()).length;
+    await page.click('#sayGo');
+    const l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/v1/audio/speech'), { what: 'tts request · state: ' + await page.$eval('#sayState', (e) => e.textContent) + ' · voice-state: ' + JSON.stringify(await send({ type: 'voice-state' })) });
+    expect(l.body.input === 'Hello from the test' && l.auth === 'Bearer test-key', 'tts body/auth');
+    await waitFor(() => page.$eval('#sayState', (e) => /speaking into the call|done/.test(e.textContent)), { what: 'speaking state' });
+    // the say box has customisable phrase buttons too
+    expect((await page.$$('#sayPresets button')).length >= 3, 'phrase buttons');
+    await desk.close();
+    await page.click('.tabs button[data-tab="team"]');
+  });
+
+  await test('second account: picker appears, the list follows the selected account, engagements from both are shown and controlled with the right login', async () => {
+    await page.click('#gear'); await waitFor(() => page.$eval('#sdlg', (d) => d.open), { what: 'settings' });
+    expect((await page.$$('#sdAccounts .acct')).length === 1, 'one account listed');
+    await page.click('#addAccount');
+    await waitFor(() => page.$eval('#setup', (e) => !e.hidden), { what: 'setup form' });
+    expect((await page.$eval('#setupTitle', (e) => e.textContent)) === 'Add account', 'Add account title');
+    expect(await page.$eval('#setupCancel', (e) => !e.hidden), 'Cancel available');
+    await addAccountViaForm(page, { label: 'Demo B', user: 'bob@demo.test', pass: 'pw-bob' });
+    await waitFor(() => page.$eval('#acctbar', (e) => !e.hidden), { what: 'account picker' });
+    const opts = await page.$$eval('#acctSel option', (els) => els.map((e) => e.textContent));
+    expect(opts.length === 2 && opts[0].startsWith('Demo A') && opts[1].startsWith('Demo B'), 'two accounts in the picker: ' + opts);
+    const acc = await local(['accounts', 'currentAccount']);
+    expect(acc.accounts.length === 2 && acc.currentAccount === acc.accounts[1].id, 'new account is current');
+    const rb = await waitFor(async () => { const r = await rows(); return r.length >= 3 && !r.some((x) => x.id === 'u-bob') ? r : null; }, { what: 'Bob\'s view (Bob hidden)' });
+    expect(rb.some((x) => x.id === 'u-ian'), 'Ian visible from Bob\'s account');
+    await page.selectOption('#acctSel', acc.accounts[0].id);
+    await waitFor(async () => { const r = await rows(); return r.length >= 3 && !r.some((x) => x.id === 'u-ian') && r.some((x) => x.id === 'u-bob'); }, { what: 'back to Ian\'s view' });
+    // an engagement on Bob's login shows up while Ian is selected, tagged with the account
+    await ctl('status', { user: 'u-bob', code: -3 });
+    const wb = await ctl('workitem', { owner: 'u-bob', type: 'voice', name: 'Bob Caller', from: '+15550007777' });
+    const w = await waitFor(async () => { const w = await wis(); return w.find((x) => x.who.includes('Bob Caller')) ? w : null; }, { what: 'Bob\'s engagement' });
+    expect(w.find((x) => x.who.includes('Bob Caller')).tag === 'Demo B', 'account tag on the card');
+    const n = (await log()).length;
+    await page.click('#wiList .wi button[data-act="hold"]');
+    const l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/calls/${wb.workitemId}/hold`), { what: 'hold on Bob\'s call' });
+    expect(l.user === 'u-bob' && l.headers.deviceid === 'dev-u-bob', 'hold sent with Bob\'s token and device');
+    const cc = await page.$eval('#ccLog', (e) => e.textContent);
+    expect(/\[Demo B\] Hold/.test(cc), 'log names the account: ' + cc.split('\n')[0]);
+    await ctl('workitem/' + wb.workitemId, null, 'DELETE'); await ctl('status', { user: 'u-bob', code: 0 });
+  });
+
+  await test('accounts settings: disable stops that login; remove deletes it and hides the picker', async () => {
+    await page.click('#gear'); await waitFor(() => page.$eval('#sdlg', (d) => d.open), { what: 'settings' });
+    const n0 = (await page.$$('#sdAccounts .acct')).length; expect(n0 === 2, 'two accounts listed');
+    await page.click('#sdAccounts .acct:nth-child(2) input[data-a="en"]');
+    await waitFor(async () => { const h = await send({ type: 'get-health', all: true }); const ids = Object.keys(h || {}); return ids.length === 1; }, { what: 'one engine left' });
+    await waitFor(() => page.$eval('#sdAccounts .acct:nth-child(2) .small', (e) => /off/.test(e.textContent)), { what: 'row shows off' });
+    await page.click('#sdAccounts .acct:nth-child(2) button[data-a="del"]');
+    await waitFor(() => page.$$eval('#sdAccounts .acct', (els) => els.length === 1), { what: 'one account' });
+    await page.evaluate(() => document.querySelector('#sdlg').close());
+    await waitFor(() => page.$eval('#acctbar', (e) => e.hidden), { what: 'picker hidden' });
+    expect((await local('accounts')).accounts.length === 1, 'account removed from storage');
+  });
+
+  await test('up to 8 accounts: the ninth is refused', async () => {
+    const { accounts } = await local('accounts');
+    const many = accounts.concat(Array.from({ length: 7 }, (_, i) => Object.assign({}, accounts[0], { id: 'x' + i, label: 'X' + i, enabled: false })));
+    await page.evaluate((a) => chrome.storage.local.set({ accounts: a }), many);
+    await page.click('#gear'); await waitFor(() => page.$$eval('#sdAccounts .acct', (els) => els.length === 8), { what: '8 accounts' });
+    expect(await page.$eval('#addAccount', (b) => b.disabled), 'Add account disabled at 8');
+    await page.evaluate(() => document.querySelector('#sdlg').close());
+    await page.evaluate((a) => chrome.storage.local.set({ accounts: a }), accounts);
+    await waitFor(async () => (await local('accounts')).accounts.length === 1, { what: 'restored' });
+  });
+
+  await test('updates: "Update now" saves the source, checks it and downloads the newer build', async () => {
+    await page.click('#gear'); await waitFor(() => page.$eval('#sdlg', (d) => d.open), { what: 'settings' });
+    expect((await page.$eval('#upNow', (e) => e.textContent)) === 'Update now', 'button is "Update now"');
+    expect(!(await page.$('#upSave')), 'old Save source button gone');
+    await page.fill('#updateUrl', origin + '/updates/latest.json');
+    const n = (await log()).length;
+    await page.click('#upNow');
+    await waitFor(async () => find(await logSince(n), (x) => x.path === '/updates/latest.json'), { what: 'latest.json fetched' });
+    await waitFor(() => page.$eval('#upTitle', (e) => e.textContent === 'XTelvoro 9.9.9 is available'), { what: 'banner' });
+    await waitFor(async () => find(await logSince(n), (x) => x.path === '/updates/XTelvoro-Browser-Extension-9.9.9.zip'), { what: 'zip downloaded', timeout: 20000 });
+    expect((await local('updateUrl')).updateUrl === origin + '/updates/latest.json', 'source persisted');
+    await page.evaluate(() => document.querySelector('#sdlg').close());
+    for (const p of context.pages()) if (p.url().startsWith('chrome://extensions')) await p.close();
+  });
+
+  await test('options page loads with the status rules and the statuses seen on the tenant', async () => {
+    const op = await context.newPage();
+    await op.goto(`chrome-extension://${extId}/options.html`);
+    expect((await op.title()).startsWith('XTelvoro'), 'options title');
+    const rules = JSON.parse(await op.$eval('#rules', (e) => e.value));
+    expect(Array.isArray(rules) && rules.length > 3, 'rules editor filled');
+    await waitFor(() => op.$eval('#seen', (e) => /Available/.test(e.textContent)), { what: 'statuses seen' });
+    await op.close();
+  });
+
+  await test('badge/title name the product and the live state', async () => {
+    const title = await sw.evaluate(() => chrome.action.getTitle({}));
+    expect(/^XTelvoro/.test(title) && /people/.test(title), 'action title: ' + title);
+  });
+
+  await context.close();
+  m.server.close();
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} passed`);
+  for (const f of failed) console.log(`\nFAILED: ${f.name}\n${f.error}`);
+  process.exit(failed.length ? 1 : 0);
+}
+main().catch((e) => { console.error(e); process.exit(2); });

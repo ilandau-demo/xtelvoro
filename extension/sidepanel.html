@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>XTelvoro</title>
+<link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+
+<!-- SETUP -->
+<section id="setup" hidden>
+  <h1 id="setupTitle">XTelvoro</h1>
+  <p class="muted">Team presence, calls and texts straight from your Nextiva Contact Center (Thrio) login. Only your own login is used; nothing is sent anywhere else. Up to 8 accounts.</p>
+  <form id="setupForm">
+    <label>Account name <small>(shown in the account picker)</small><input id="acctLabel" type="text" placeholder="e.g. Demo tenant"></label>
+    <label>Login server
+      <select id="authHost">
+        <option value="https://nextiva.thrio.io">https://nextiva.thrio.io</option>
+        <option value="https://next.nextiva.io">https://next.nextiva.io</option>
+      </select>
+    </label>
+    <label>Username <input id="username" type="text" autocomplete="username" required></label>
+    <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+    <label>Hide these users <small>(comma-separated names, usernames or ids)</small><input id="hide" type="text"></label>
+    <details id="advanced">
+      <summary>Advanced: transport</summary>
+      <label>Transport
+        <select id="transport">
+          <option value="poll">Poll the user list (works today)</option>
+          <option value="ws">WebSocket (needs capture, see docs/capture.md)</option>
+        </select>
+      </label>
+      <label>Poll every <input id="pollSec" type="number" min="2" value="3" style="width:5em"> s</label>
+      <label>Status field override <small>(dotted path on the user record, blank = auto)</small><input id="statusField" type="text" placeholder="e.g. userStatus.name"></label>
+      <label><input type="checkbox" id="sessionLogin" checked> Create a user session after login (POST /users/api/login) — needed on some tenants for live ACD state</label>
+      <fieldset>
+        <legend>Separate live-status endpoint (optional)</legend>
+        <small class="muted">If the user list has no live status, point this at the endpoint that does (Check → scan, or DevTools). Rows are matched to people by id or username.</small>
+        <label>Path <input id="ssPath" type="text" placeholder="e.g. /users/api/users/status"></label>
+        <label>Query params (JSON) <input id="ssParams" type="text" placeholder='{"start":0}'></label>
+        <label>Row: user id path <input id="ssIdPath" type="text" placeholder="userId"></label>
+        <label>Row: status path <input id="ssStatusPath" type="text" placeholder="status.name"></label>
+      </fieldset>
+      <div id="wsFields" hidden>
+        <label>WebSocket URL template <small>placeholders: {wslocation} {location} {token} {rawtoken} {username} {me}</small><input id="wsUrl" type="text" placeholder="{wslocation}/ws?token={token}"></label>
+        <label>Sub-protocols <small>(comma list, optional)</small><input id="wsProtocols" type="text"></label>
+        <label>Subscribe frame <small>(sent once on open, optional)</small><textarea id="wsSubscribe" rows="2"></textarea></label>
+        <label>Heartbeat frame / seconds <input id="wsHeartbeat" type="text" placeholder="e.g. {&quot;type&quot;:&quot;ping&quot;}"> <input id="wsHeartbeatSec" type="number" min="0" value="0" style="width:5em"></label>
+        <label>Frame: user id path <input id="wsIdPath" type="text" placeholder="e.g. userId"></label>
+        <label>Frame: status path <input id="wsStatusPath" type="text" placeholder="e.g. status.name"></label>
+      </div>
+    </details>
+    <div class="row">
+      <button type="button" id="setupCancel" hidden>Cancel</button>
+      <button type="button" id="checkBtn">Check</button>
+      <button type="submit" id="saveBtn" class="primary">Save &amp; start</button>
+    </div>
+    <pre id="checkOut" class="out" hidden></pre>
+    <div class="row"><button type="button" id="copyOut" hidden>Copy diagnostics</button></div>
+  </form>
+</section>
+
+<!-- TEAM -->
+<section id="team" hidden>
+  <div id="acctbar" class="acctbar" hidden><select id="acctSel" title="Account"></select></div>
+  <header>
+    <nav class="tabs">
+      <button data-tab="team" class="on">Team</button><button data-tab="phone">Phone</button><button data-tab="text">Text</button><button data-tab="recent">Recent</button>
+    </nav>
+    <button id="gear" title="Settings">⚙</button>
+  </header>
+  <div id="call" class="call" hidden>
+    <div class="call-head"><span class="dot on-call"></span><strong id="callTitle">Your engagements</strong><span class="sp"></span><span id="callState" class="muted small"></span></div>
+    <div id="wiList"></div>
+    <div id="consult" class="consult" hidden>
+      <div id="consultText" class="small"></div>
+      <div class="row inline"><button type="button" id="consultGo" class="primary">Complete</button><button type="button" id="consultCancel" class="danger">Cancel</button></div>
+    </div>
+    <div class="muted small" id="callHint">Xfer / Warm / Conf on a person acts on the selected engagement.</div>
+  </div>
+
+  <!-- TEAM TAB -->
+  <div class="tab" data-tab="team">
+    <div class="teamhead"><input id="q" type="search" placeholder="Search people…" autocomplete="off"></div>
+    <div id="chips" class="chips"></div>
+    <div class="controls">
+      <select id="view" title="View"><option value="status">Status</option><option value="name">Name</option></select>
+      <button id="newGroupBtn" title="Create a custom group">＋ Group</button>
+    </div>
+    <div id="me"></div>
+    <div id="list"></div>
+  </div>
+
+  <!-- PHONE TAB -->
+  <div class="tab" data-tab="phone" hidden>
+    <div class="dialer">
+      <input id="dialNum" type="tel" placeholder="Number or extension" autocomplete="off">
+      <div class="pad">
+        <button data-d="1">1<small>&nbsp;</small></button><button data-d="2">2<small>ABC</small></button><button data-d="3">3<small>DEF</small></button>
+        <button data-d="4">4<small>GHI</small></button><button data-d="5">5<small>JKL</small></button><button data-d="6">6<small>MNO</small></button>
+        <button data-d="7">7<small>PQRS</small></button><button data-d="8">8<small>TUV</small></button><button data-d="9">9<small>WXYZ</small></button>
+        <button data-d="*">*<small>&nbsp;</small></button><button data-d="0">0<small>+</small></button><button data-d="#">#<small>&nbsp;</small></button>
+      </div>
+      <div class="row inline dialrow">
+        <button id="dialDel" title="Backspace">⌫</button>
+        <button id="dialCall" class="primary big">📞 Call</button>
+        <button id="dialText" title="Text this number">💬</button>
+      </div>
+      <div class="muted small" id="dialHint">Keypad types a number. While an engagement is selected, the keypad sends touch tones to it.</div>
+      <div class="controls">
+        <select id="campaignSel" title="Campaign used for outbound calls and texts"><option value="">Campaign…</option></select>
+        <select id="fromSel" title="Caller ID source"><option value="1">Campaign DID</option><option value="2">User DID</option><option value="3">State DID</option><option value="4">Private DID</option></select>
+      </div>
+      <div class="say">
+        <div class="presets-head"><span class="muted small">Say into the call</span><span id="sayState" class="small muted"></span><button type="button" id="sayEdit" class="link">Edit</button></div>
+        <textarea id="sayText" rows="2" placeholder="Type what to say to the caller…"></textarea>
+        <div class="row inline"><button type="button" id="sayTest" title="Play here, not into the call">🔈 Test</button><span class="sp"></span><button type="button" id="sayStop">Stop</button><button type="button" id="sayGo" class="primary">🗣 Speak</button></div>
+        <div id="sayPresets" class="presets"></div>
+      </div>
+      <details class="contacts"><summary>Contacts</summary>
+        <div class="row inline"><input id="contactQ" type="search" placeholder="Search contacts…"><button type="button" id="contactGo">Search</button></div>
+        <div id="contactList"></div>
+      </details>
+    </div>
+  </div>
+
+  <!-- TEXT TAB -->
+  <div class="tab" data-tab="text" hidden>
+    <div id="thread" class="thread"></div>
+    <div class="compose">
+      <div class="controls"><select id="smsCampaignSel" title="Campaign used for texts (normally your personal inbox)"><option value="">Text campaign…</option></select><select id="smsFromSel" title="Sender number"><option value="1">Campaign DID</option><option value="2">User DID</option><option value="3">State DID</option><option value="4">Private DID</option></select></div>
+      <input id="smsTo" type="tel" placeholder="To (number)" autocomplete="off">
+      <textarea id="smsBody" rows="3" placeholder="Message…"></textarea>
+      <div class="row inline"><span class="muted small" id="smsCount">0</span><span class="sp"></span><button type="button" id="smsSend" class="primary">Send</button></div>
+      <div class="presets-head"><span class="muted small">Quick texts</span><label class="small"><input type="checkbox" id="presetSend"> send on tap</label><button type="button" id="presetEdit" class="link">Edit</button></div>
+      <div id="presets" class="presets"></div>
+    </div>
+  </div>
+
+  <!-- RECENT TAB -->
+  <div class="tab" data-tab="recent" hidden>
+    <div id="recentList"></div>
+    <div class="row"><button type="button" id="recentClear">Clear</button></div>
+  </div>
+
+  <footer><span id="foot"></span> <button id="refresh" class="link" title="Refresh now">↻</button></footer>
+</section>
+
+<!-- DETAILS -->
+<dialog id="pdlg">
+  <form method="dialog">
+    <h2 id="pdName"></h2>
+    <div id="pdFields" class="fields"></div>
+    <fieldset id="pdGroups">
+      <legend>Groups</legend>
+      <div id="pdGroupList"></div>
+      <div class="row inline"><input id="pdNewGroup" type="text" placeholder="New group name"><button type="button" id="pdAddGroup">Add</button></div>
+    </fieldset>
+    <fieldset>
+      <legend>Notify me when this person…</legend>
+      <label><input type="checkbox" name="ev" value="available"> becomes available</label>
+      <label><input type="checkbox" name="ev" value="after-call"> finishes a call</label>
+      <label><input type="checkbox" name="ev" value="busy"> goes on a call</label>
+      <label><input type="checkbox" name="ev" value="dnd"> goes on break / DND</label>
+      <label><input type="checkbox" name="ev" value="offline"> goes offline</label>
+      <label><input type="checkbox" name="once" checked> only once</label>
+      <label><input type="checkbox" name="sound" checked> with sound</label>
+    </fieldset>
+    <fieldset id="pdCall" hidden>
+      <legend>Your current call</legend>
+      <div class="row inline"><button type="button" data-act="transfer">Transfer</button><button type="button" data-act="warm">Warm transfer</button><button type="button" data-act="conference">Conference</button></div>
+    </fieldset>
+    <details><summary>Raw record</summary><pre id="pdRaw" class="out"></pre></details>
+    <div class="row"><button value="cancel">Close</button><button value="save" class="primary">Save rule</button></div>
+  </form>
+</dialog>
+
+<!-- ENGAGEMENT DETAILS -->
+<dialog id="wdlg">
+  <form method="dialog">
+    <h2 id="wdTitle"></h2>
+    <div id="wdFields" class="fields"></div>
+    <div class="row inline"><button type="button" id="wdCopyId">Copy workitem ID</button><button type="button" id="wdCopyJson">Copy JSON</button></div>
+    <details><summary>Raw workitem</summary><pre id="wdRaw" class="out"></pre></details>
+    <div class="row"><button value="close" class="primary">Close</button></div>
+  </form>
+</dialog>
+
+<!-- PRESET EDITOR -->
+<dialog id="prdlg">
+  <form method="dialog">
+    <h2>Quick texts</h2>
+    <p class="muted small">One per line. Placeholders: {name} (contact), {me} (your name), {number} (your inbox number).</p>
+    <textarea id="prText" rows="10" spellcheck="false"></textarea>
+    <div class="row"><button value="cancel">Cancel</button><button value="save" class="primary">Save</button></div>
+  </form>
+</dialog>
+
+<!-- PICK FROM A LIST (queue / disposition) -->
+<dialog id="pickdlg">
+  <form method="dialog">
+    <h2 id="pickTitle"></h2>
+    <p id="pickWho" class="muted small"></p>
+    <select id="pickSel" size="8" style="width:100%"></select>
+    <div class="row"><button value="cancel">Cancel</button><button value="go" class="primary">Go</button></div>
+  </form>
+</dialog>
+
+<!-- TRANSFER / CONFERENCE TO A NUMBER -->
+<dialog id="xdlg">
+  <form method="dialog">
+    <h2 id="xdTitle">Transfer</h2>
+    <p id="xdWho" class="muted small"></p>
+    <label>Number or address <input id="xdNumber" type="text" placeholder="+1 555 123 4567" autocomplete="off"></label>
+    <p class="muted small">Or close this and tap Xfer / Warm / Conf on a person in the list.</p>
+    <div class="row"><button value="cancel">Cancel</button><button value="go" class="primary" id="xdGo">Go</button></div>
+  </form>
+</dialog>
+
+<!-- SETTINGS -->
+<dialog id="sdlg">
+  <form method="dialog">
+    <h2>Settings</h2>
+    <p id="sdInfo" class="muted"></p>
+    <fieldset>
+      <legend>Accounts <small class="muted">(up to 8)</small></legend>
+      <div id="sdAccounts"></div>
+      <div class="row inline"><button type="button" id="addAccount">＋ Add account</button></div>
+    </fieldset>
+    <label><input type="checkbox" id="voiceNotify"> Speak availability notifications</label>
+    <label><input type="checkbox" id="ringSound"> Beep when a teammate's phone rings</label>
+    <label><input type="checkbox" id="compact"> Compact rows</label>
+    <label>Your name for {me} <input id="myName" type="text" placeholder="e.g. Ian"></label>
+    <label>Refresh presence every <select id="pollQuick"><option value="2">2 s</option><option value="3">3 s</option><option value="5">5 s</option><option value="10">10 s</option></select></label>
+    <fieldset>
+      <legend>Custom groups</legend>
+      <div id="sdGroups" class="muted">None yet — open a person and tick a group, or use ＋ Group.</div>
+    </fieldset>
+    <fieldset>
+      <legend>Voice (speak into the call)</legend>
+      <p class="small muted">XTelvoro hooks the microphone of the NCC agent desktop tab (next.nextiva.io) and mixes synthesised speech into it. Keep that tab open; reload it once after installing or updating XTelvoro. <span id="voiceHook"></span></p>
+      <label>Provider <select id="vProvider"><option value="piper">Piper (free, runs in the browser)</option><option value="openai">OpenAI-compatible</option><option value="elevenlabs">ElevenLabs</option></select></label>
+      <div id="vPiper">
+        <label>Voice <select id="vPiperVoice"></select></label>
+        <div class="row inline"><button type="button" id="vPiperGet">Download voice</button><button type="button" id="vPiperDel">Remove</button><button type="button" id="vPiperRefresh" title="Reload the voice list from Hugging Face">↻</button><span id="vPiperState" class="small muted"></span></div>
+        <small class="muted">Voices download once from Hugging Face (20–70 MB) and stay in the browser. Default: en_US-lessac-medium.</small>
+      </div>
+      <div id="vOpenai">
+        <label>API base <input id="vBase" type="url" placeholder="https://api.openai.com/v1"></label>
+        <label>API key <input id="vKey" type="password" autocomplete="off"></label>
+        <label>Model <input id="vModel" type="text" placeholder="gpt-4o-mini-tts"></label>
+        <label>Voice <input id="vVoice" type="text" placeholder="alloy"></label>
+      </div>
+      <div id="vEleven" hidden>
+        <label>API key <input id="vEKey" type="password" autocomplete="off"></label>
+        <label>Voice ID <input id="vEVoice" type="text" placeholder="21m00Tcm4TlvDq8ikWAM"></label>
+        <label>Model <input id="vEModel" type="text" placeholder="eleven_turbo_v2_5"></label>
+      </div>
+      <label>While speaking <select id="vMode"><option value="duck">mute my microphone (duck)</option><option value="mix">mix with my microphone</option></select></label>
+      <label><input type="checkbox" id="vMonitor"> Let me hear it too</label>
+      <div class="row inline"><button type="button" id="vSave" class="primary">Save voice</button></div>
+    </fieldset>
+    <fieldset>
+      <legend>Updates</legend>
+      <p class="small"><span id="upCurrent"></span> <span id="upStatus" class="muted"></span></p>
+      <div id="upBanner" class="upbanner" hidden><strong id="upTitle"></strong><div id="upNotes" class="small muted"></div>
+        <div class="row inline"><button type="button" id="upDownload" class="primary">Download update</button></div>
+        <div class="small muted">Chrome can't replace an unpacked extension by itself: after the download, drag the zip onto the extensions page that opens (Developer mode on). The extension ID stays the same, so settings, groups and quick texts are kept.</div>
+      </div>
+      <label>Update source <small>(URL of a latest.json: {"version","zip","notes"})</small><input id="updateUrl" type="url" placeholder="https://…/latest.json"></label>
+      <div class="row inline"><button type="button" id="upNow" class="primary">Update now</button><button type="button" id="upCheck">Check only</button></div>
+    </fieldset>
+    <details id="ccDetails"><summary>Call control (action map)</summary>
+      <small class="muted">One entry per action; captured from the agent desktop (docs/call-control.md). Placeholders: {location} {me} {workitem} {callId} {workitemType} {target} {number} {targetName}. Confirmed from the desktop: hold, bridge (resume), muteme (GET on / DELETE off), usertransfer/{target}. Inferred until verified: hangup, userwarmtransfer, userconference and the *_number variants. A 404/405 on POST is retried as PUT. Every request also carries the workitem's deviceid and nextiva-platform: next2, as the desktop does; an entry may add its own "headers": {…}.</small>
+      <textarea id="ccMap" rows="12" spellcheck="false"></textarea>
+      <div class="row"><button type="button" id="ccSuggest" title="Loads a guessed pattern based on /users/api/workitems. Untested — a wrong guess returns 404/405 and does nothing.">Fill suggested (untested)</button><button type="button" id="ccMySession">Show my session row</button><button type="button" id="ccSave" class="primary">Save actions</button></div>
+      <div class="row inline"><button type="button" id="ccCopyFail">Copy failures</button><button type="button" id="ccCopyLog">Copy log</button><button type="button" id="ccClearLog">Clear</button></div>
+      <div id="ccLog" class="out small" hidden></div>
+      <pre id="ccOut" class="out" hidden></pre>
+    </details>
+    <details><summary>Health / diagnostics</summary><pre id="sdHealth" class="out"></pre></details>
+    <div class="row">
+      <button type="button" id="testNotify">Test notification</button>
+      <button value="close" class="primary">Close</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toasts"></div>
+<script src="sidepanel.js"></script>
+</body>
+</html>

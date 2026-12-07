@@ -1,0 +1,112 @@
+# XTelvoro — team presence, calls and texts for Nextiva Contact Center (Thrio), in the browser's side panel
+
+XTelvoro is a Chrome/Edge extension. It signs in with your own Nextiva Contact
+Center (NCC / Thrio) user login and puts a live team board, your active
+engagements with call control, a dialer, texting and "speak into the call"
+into the side panel. No desktop app, no server of its own: the extension talks
+only to the NCC API your login already uses.
+
+It is the Contact Center sibling of [Telvoro](https://github.com/ilandau-demo/sip-phone)
+(the BroadWorks/SIP one) and follows the same shape: up to **8 accounts**, the
+free **Piper** voice by default, quick texts and phrases, in-app updates.
+
+## Get started (3 minutes)
+
+1. Download the latest `XTelvoro-Browser-Extension-<version>.zip` from
+   [`releases/`](releases/) (open the newest version folder, click the zip,
+   then **Download**).
+2. Open `chrome://extensions` (Edge: `edge://extensions`), switch on
+   **Developer mode** (top right) and drag the zip onto the page. Pin
+   **XTelvoro** from the extensions menu.
+3. Click the XTelvoro icon. Enter an **account name** (anything — it labels
+   the account), pick the **login server** (`https://nextiva.thrio.io` or
+   `https://next.nextiva.io`), your NCC **username** and **password**, and
+   click **Save & start**. Accept the one-time prompt that lets the extension
+   reach the Thrio/Nextiva hosts.
+
+The Team tab fills with your tenant's users and their live ACD status. Add more
+accounts under **⚙ → Accounts → ＋ Add account** (up to 8); a picker above the
+tabs switches between them.
+
+## What it does
+
+**Team** — everyone on the tenant with their live status (Available, On a
+call, Unavailable, Offline…). Filter chips (Online first, by default), search
+as you type, status or name view, pinned people, custom groups, alert rules
+("tell me when Carol is free", optional spoken alert), 📞 call a teammate,
+and while you are on a call: **Xfer / Warm / Conf** on any person.
+
+**Engagements** — every active workitem on every account appears above the
+tabs with its channel (voice, SMS, chat…) and contact. Voice: **Hold / Resume**,
+**Mute / Unmute** (the buttons swap the moment the request succeeds), and ⋯ for
+transfer to a number or a queue, warm transfer or conference with a number
+(two-step: the consult call, then *Complete transfer* / *Merge calls*),
+record, keypad tones, wrap-up/disposition, end. Tap a card for the full
+details, including the workitem ID.
+
+**Phone** — dialer with campaign and caller-ID pickers; the keypad sends
+touch tones while a voice engagement is selected. **Say into the call**: type a
+phrase (or tap one of your preset phrases) and the caller hears it spoken —
+XTelvoro mixes the speech into the microphone of your NCC agent desktop tab.
+The default voice is **Piper**, free and running inside the browser; an
+OpenAI-compatible or ElevenLabs voice can be chosen instead.
+
+**Text** — the thread of the selected SMS engagement, reply or start a new
+text (new texts go out on your personal-inbox campaign), customisable quick
+texts with `{name}`, `{me}` and `{number}` placeholders.
+
+**Recent** — calls and texts seen on any account, with call-back / text-back.
+
+**⚙ Settings** — accounts (enable, edit, remove, choose the current one),
+refresh interval, custom groups, voice provider and Piper voices (download /
+remove), **Updates** (*Update now* checks the release source and downloads a
+newer zip), the call-action map, a copyable log of every call-control request
+(and a *Copy failures* button), health/diagnostics.
+
+## Updating
+
+**⚙ → Updates → Update now.** The source is pre-filled with this repository's
+[`releases/latest.json`](releases/latest.json); the first click asks for
+permission to that host. When a newer version exists the zip is downloaded and
+`chrome://extensions` opens: drag the zip onto it. The extension ID is pinned,
+so accounts, groups, phrases and quick texts are kept. XTelvoro also checks
+every 6 hours and shows a notification once per new version.
+
+(The update source must be reachable without signing in — a public repository
+or any https URL serving `latest.json` `{"version","zip","notes"}`.)
+
+## Privacy
+
+Your NCC logins stay in the browser's extension storage on your device and
+are used only to sign in to the server you chose. The extension contacts no
+other server, loads no remote code and has no analytics. Piper voices are
+downloaded from Hugging Face on first use. Full policy:
+[`docs/privacy-policy.md`](docs/privacy-policy.md).
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| [`extension/`](extension/) | The extension source (what the zip contains) |
+| [`releases/`](releases/) | Install zips per version + `latest.json` for in-app updates |
+| [`docs/`](docs/) | Design notes, the Thrio API calls used, capture procedures, privacy policy |
+| [`webstore/`](webstore/) | Chrome Web Store listing text, steps and the store package (ID stripped) |
+| [`tests/`](tests/) | End-to-end tests: the real extension in Chromium against a mock tenant |
+| [`build.sh`](build.sh) | Builds the release zip, the store zip and `latest.json` |
+
+## Development
+
+```
+node tests/e2e.js      # 20 scenarios: presence, call control, transfers, SMS, dialer, voice, accounts, updates
+./build.sh 1.2.0       # releases/1.2.0/XTelvoro-Browser-Extension-1.2.0.zip, webstore/…-webstore.zip, releases/latest.json
+```
+
+The tests need the bundled Playwright + Chromium (`require('playwright')`) and
+no network: the mock tenant (`tests/mock_thrio.js`) implements every endpoint
+the extension calls with the shapes seen on real tenants.
+
+The private signing key (`xtelvoro-signing-key.pem`) is **not** in this
+repository and must never be: `manifest.json` carries only the public key.
+The Web Store package strips the `key` field.
+
+See [`CHANGELOG.md`](CHANGELOG.md) for what changed in each version.

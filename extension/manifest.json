@@ -1,0 +1,68 @@
+{
+  "manifest_version": 3,
+  "name": "XTelvoro",
+  "version": "1.2.0",
+  "description": "XTelvoro: team presence, calling, texting, call control and a spoken voice for Nextiva Contact Center (Thrio) \u2014 in the browser side panel.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "alarms",
+    "downloads",
+    "notifications",
+    "offscreen",
+    "sidePanel",
+    "storage",
+    "tts"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "options_page": "options.html",
+  "action": {
+    "default_title": "XTelvoro"
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuju2Pzlbu88jX1Vg1Sl46aQacnFCiPzESrVBPgTliC861Q9Lwtt6MoSuDJW/rWxzF14vG8J5PXL0Kbd7bCkgxYCwBlmAfOxgjJ0pKynGrJtNs6EVoEa50Vft6HIOC83VEFgorbZwm+Kt9D8sItCWpNUaUUW7z/52aFWcFuPF+Tzvva6IGRJ+aGwhQVggzveOJ2uu+lGIHbuimxa8y6Yus7/V9Orcc5rBseUbI+7ovgAUcT2klahvewHgc8bWHPXl6CJ/DpSxB64WXTazFYJoSLs1//dKAbs1CZ9utLFK+97jIU2A9ZjxF3BFQvo6XUMuEdUqk6g4+3CVYbJjGzOdZQIDAQAB",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://next.nextiva.io/*",
+        "https://*.nextiva.io/*",
+        "https://*.thrio.io/*",
+        "https://*.thrio.com/*"
+      ],
+      "js": [
+        "inject.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://next.nextiva.io/*",
+        "https://*.nextiva.io/*",
+        "https://*.thrio.io/*",
+        "https://*.thrio.com/*"
+      ],
+      "js": [
+        "voicebridge.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "short_name": "XTelvoro",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}

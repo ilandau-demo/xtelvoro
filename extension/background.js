@@ -1,0 +1,344 @@
+// background.js — service worker. Starts the offscreen engine whenever the
+// extension is enabled, keeps the badge, evaluates "notify me" rules.
+const OFFSCREEN_URL = 'offscreen.html';
+// Default call-control map (hold path confirmed by the user; siblings inferred). Saved maps override.
+const DEFAULT_ACTIONS = {
+  // confirmed on the tenant (HAR) or documented at api.thrio.com → Workitem
+  hold:       { method: 'POST', path: '/users/api/calls/{callId}/hold', body: '{}' },
+  resume:     { method: 'POST', path: '/users/api/calls/{callId}/bridge', body: '{}' },
+  mute:       { method: 'GET', path: '/users/api/calls/muteme', body: '', fallbackMethod: false },
+  unmute:     { method: 'DELETE', path: '/users/api/calls/muteme', body: '', fallbackMethod: false },
+  hangup:     { method: 'POST', path: '/users/api/calls/{callId}/hangup', body: '{}' },
+  dtmf:       { method: 'POST', path: '/users/api/calls/{callId}/dtmf/{digits}', body: '{}', fallbackMethod: false },
+  record:     { method: 'POST', path: '/users/api/calls/{callId}/record', body: '{}', fallbackMethod: false },
+  record_stop:{ method: 'DELETE', path: '/users/api/calls/{callId}/record', body: '', fallbackMethod: false },
+  disposition:{ method: 'POST', path: '/users/api/workitems/{workitem}/disposition', body: '{"dispositionId":"{disposition}"}', fallbackMethod: false },
+  transfer:          { method: 'POST', path: '/users/api/calls/{callId}/usertransfer/{target}', body: '{}' },
+  transfer_number:   { method: 'POST', path: '/users/api/calls/{callId}/externaltransfer', body: '{"number":{numberJson},"campaignId":"{campaign}"}', fallbackMethod: false },
+  transfer_queue:    { method: 'POST', path: '/users/api/calls/{callId}/queuetransfer/{queue}', body: '{"priority":{priority}}', fallbackMethod: false },
+  consult_warm:      { method: 'POST', path: '/users/api/users/{target}/calls', body: '{"campaignId":"{campaign}","clientContext":{"transferContext":{"sourceWorkitemId":"{workitem}","transferee":{"id":"{contactId}"}}}}', fallbackMethod: false },
+  consult_warm_number:{ method: 'POST', path: '/users/api/calls', body: '{"to":{numberJson},"campaignId":"{campaign}","fromAddressOption":{fromOption},"clientContext":{"transferContext":{"sourceWorkitemId":"{workitem}","transferee":{"id":"{contactId}"}}}}', fallbackMethod: false },
+  warm_complete:     { method: 'POST', path: '/users/api/calls/warmtransfer', body: '{"workitems":["{workitem}","{consult}"]}', fallbackMethod: false },
+  consult_conference:{ method: 'POST', path: '/users/api/users/{target}/calls', body: '{"campaignId":"{campaign}"}', fallbackMethod: false },
+  consult_conference_number:{ method: 'POST', path: '/users/api/calls', body: '{"to":{numberJson},"campaignId":"{campaign}","fromAddressOption":{fromOption}}', fallbackMethod: false },
+  conference_merge:  { method: 'POST', path: '/users/api/calls/conferenceall', body: '{"addMe":true,"eventName":"Conference All","workitems":["{consult}","{workitem}"]}', fallbackMethod: false },
+  dial:       { method: 'POST', path: '/users/api/calls', body: '{"to":{numberJson},"campaignId":"{campaign}","fromAddressOption":{fromOption}}', fallbackMethod: false },
+  call_user:  { method: 'POST', path: '/users/api/users/{target}/calls', body: '{}', fallbackMethod: false },
+  sms:        { method: 'POST', path: '/users/api/sms', body: '{"to":{numberJson},"campaignId":"{campaign}","fromAddressOption":{fromOption},"message":{messageJson}}', fallbackMethod: false },
+};
+const MAX_ACCOUNTS = 8;
+const lastSnaps = {};                 // accountId -> snapshot
+let lastNotify = new Map();           // `${userId}|${event}` -> ts
+const MIN_GAP_MS = 20_000;
+
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+
+chrome.runtime.onInstalled.addListener(() => { migrateAccounts().then(syncEngine); });
+chrome.runtime.onStartup.addListener(() => { migrateAccounts().then(syncEngine); });
+chrome.alarms.create('keepalive', { periodInMinutes: 1 });
+chrome.alarms.create('update-check', { periodInMinutes: 360, delayInMinutes: 1 });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'keepalive') syncEngine(); if (a.name === 'update-check') checkForUpdate(false); });
+
+async function hasOffscreen() {
+  const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  return contexts.length > 0;
+}
+
+let creating = null;
+async function ensureOffscreen() {
+  if (await hasOffscreen()) return;
+  if (!creating) {
+    creating = chrome.offscreen.createDocument({
+      url: OFFSCREEN_URL,
+      reasons: ['DOM_PARSER', 'AUDIO_PLAYBACK'],
+      justification: 'Keeps the contact-center presence connections alive while the service worker sleeps and runs the local voice.',
+    }).catch((e) => { if (!/single offscreen/i.test(String(e))) throw e; }).finally(() => { creating = null; });
+  }
+  await creating;
+}
+
+async function sendOffscreen(msg) {
+  await ensureOffscreen();
+  return chrome.runtime.sendMessage({ target: 'offscreen', ...msg });
+}
+
+// ---- accounts (up to MAX_ACCOUNTS, like Telvoro's lines) ----
+// storage.local.accounts = [{ id, label, enabled, authHost, username, password, hide, pollSec, … }]
+// storage.local.currentAccount = id of the account the Team / Phone / Text tabs act on
+async function migrateAccounts() {
+  const { accounts, teamOnly } = await chrome.storage.local.get(['accounts', 'teamOnly']);
+  if (Array.isArray(accounts)) return accounts;
+  if (teamOnly && teamOnly.username) {
+    const a = Object.assign({ id: 'a1', label: teamOnly.username.split('@')[0] }, teamOnly);
+    await chrome.storage.local.set({ accounts: [a], currentAccount: 'a1' });
+    await chrome.storage.local.remove('teamOnly');
+    return [a];
+  }
+  return [];
+}
+async function getAccounts() { const { accounts } = await chrome.storage.local.get('accounts'); return Array.isArray(accounts) ? accounts : migrateAccounts(); }
+async function currentAccountId() {
+  const { currentAccount } = await chrome.storage.local.get('currentAccount');
+  const accounts = await getAccounts();
+  if (currentAccount && accounts.some((a) => a.id === currentAccount)) return currentAccount;
+  return accounts[0] ? accounts[0].id : null;
+}
+
+// Start/stop engines to match the stored accounts.
+async function syncEngine() {
+  const accounts = (await getAccounts()).filter((a) => a.enabled && a.username && a.password).slice(0, MAX_ACCOUNTS);
+  if (!accounts.length) {
+    if (await hasOffscreen()) { await sendOffscreen({ type: 'team-stop' }).catch(() => {}); }
+    for (const k of Object.keys(lastSnaps)) delete lastSnaps[k];
+    chrome.storage.session.set({ teams: {} }).catch(() => {});
+    setBadge();
+    return;
+  }
+  const ping = await sendOffscreen({ type: 'ping' }).catch(() => null);
+  const running = new Set((ping && ping.running) || []);
+  for (const a of accounts) if (!running.has(a.id)) await sendOffscreen({ type: 'team-start', account: a.id, cfg: a }).catch(() => {});
+  for (const id of running) if (!accounts.some((a) => a.id === id)) { await sendOffscreen({ type: 'team-stop', account: id }).catch(() => {}); delete lastSnaps[id]; }
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && (changes.accounts || changes.teamOnly)) {
+    // accounts changed: restart every engine with the new config
+    sendOffscreen({ type: 'team-stop' }).catch(() => {}).finally(() => { for (const k of Object.keys(lastSnaps)) delete lastSnaps[k]; syncEngine(); });
+  }
+});
+
+async function withAccount(msg) { return msg.account || await currentAccountId(); }
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg) return;
+  if (msg.type === 'team' && msg.snap) {
+    const id = msg.account || 'a1';
+    const prev = lastSnaps[id];
+    lastSnaps[id] = msg.snap;
+    chrome.storage.session.set({ teams: lastSnaps }).catch(() => {});
+    setBadge();
+    judgeTransitions(prev, msg.snap);
+    ringCheck(prev, msg.snap);
+    return;
+  }
+  if (msg.type === 'get-team') { currentAccountId().then((cur) => sendResponse({ teams: lastSnaps, current: cur })); return true; }
+  if (msg.type === 'get-health') { withAccount(msg).then((account) => sendOffscreen({ type: 'team-health', account: msg.all ? undefined : account })).then(sendResponse).catch(() => sendResponse(null)); return true; }
+  if (msg.type === 'probe') { sendOffscreen({ type: 'team-probe', cfg: msg.cfg }).then(sendResponse).catch((e) => sendResponse({ ok: false, steps: [{ step: 'probe', ok: false, error: String(e) }] })); return true; }
+  if (msg.type === 'call-action') {
+    (async () => {
+      const { callActions } = await chrome.storage.local.get('callActions');
+      const account = await withAccount(msg);
+      return sendOffscreen({ type: 'call-action', account, actions: (callActions && Object.keys(callActions).length) ? callActions : DEFAULT_ACTIONS, name: msg.name, ctx: msg.ctx });
+    })().then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
+  if (msg.type === 'refs') { withAccount(msg).then((account) => sendOffscreen({ type: 'refs', account })).then(sendResponse).catch(() => sendResponse(null)); return true; }
+  if (msg.type === 'contacts') { withAccount(msg).then((account) => sendOffscreen({ type: 'contacts', account, q: msg.q })).then(sendResponse).catch(() => sendResponse([])); return true; }
+  if (msg.type === 'me-session') { withAccount(msg).then((account) => sendOffscreen({ type: 'me-session', account })).then(sendResponse).catch(() => sendResponse(null)); return true; }
+  if (msg.from === 'voice-tab') { voiceTabEvent(msg, _sender); return; }
+  if (msg.type === 'voice-state') { sendResponse(voiceState()); return; }
+  if (msg.type === 'voice-say') { voiceSay(msg).then(sendResponse); return true; }
+  if (msg.type === 'voice-stop') { voiceStop().then(sendResponse); return true; }
+  if (msg.type === 'voice-test') { ttsFetch(msg.text).then((r) => sendResponse(r)).catch((e) => sendResponse({ ok: false, error: String(e.message || e) })); return true; }
+  if (msg.type === 'piper-status' || msg.type === 'piper-voices' || msg.type === 'piper-download' || msg.type === 'piper-remove') { sendOffscreen(msg).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e.message || e) })); return true; }
+  if (msg.type === 'check-update') { checkForUpdate(true).then(sendResponse); return true; }
+  if (msg.type === 'download-update') { downloadUpdate().then(sendResponse); return true; }
+  if (msg.type === 'update-now') { updateNow().then(sendResponse); return true; }
+  if (msg.type === 'restart') { sendOffscreen({ type: 'team-stop' }).catch(() => {}).finally(() => syncEngine().then(() => sendResponse({ ok: true }))); return true; }
+  if (msg.type === 'test-notify') { notify('XTelvoro', 'Notifications are working.', true); sendResponse({ ok: true }); return; }
+});
+
+// Badge: aggregated over every account.
+function setBadge() {
+  const snaps = Object.values(lastSnaps);
+  if (!snaps.length) { chrome.action.setBadgeText({ text: updateDot ? '↑' : '' }); chrome.action.setBadgeBackgroundColor({ color: '#16a34a' }); chrome.action.setTitle({ title: 'XTelvoro' + (updateDot ? ' · update available' : '') }); return; }
+  const ringing = snaps.reduce((n, s) => n + (s.ringing || 0), 0);
+  const onCall = snaps.reduce((n, s) => n + (s.on_call || 0), 0);
+  const bad = snaps.filter((s) => !s.connected || s.stale).length;
+  const people = snaps.reduce((n, s) => n + (s.users ? s.users.length : 0), 0);
+  let text = '', color = '#4b5563';
+  if (bad === snaps.length) { text = '!'; color = '#b45309'; }
+  else if (ringing > 0) { text = 'RING'; color = '#dc2626'; }
+  else if (onCall > 0) { text = String(onCall); color = '#2563eb'; }
+  else if (updateDot) { text = '↑'; color = '#16a34a'; }
+  chrome.action.setBadgeText({ text });
+  chrome.action.setBadgeBackgroundColor({ color });
+  chrome.action.setTitle({ title: `XTelvoro · ${snaps.length > 1 ? snaps.length + ' accounts · ' : ''}${people} people · ${bad ? (bad === snaps.length ? 'reconnecting' : bad + ' reconnecting') : 'live'}${updateDot ? ' · update available' : ''}` });
+}
+
+// ---- availability notifications ----
+// rules: { [userId]: { name, events: ['available','after-call','busy','dnd','offline'], once, sound } }
+async function judgeTransitions(prev, snap) {
+  if (!prev || !snap.connected || snap.stale) return;
+  const { teamWatch = {}, voiceNotify = false } = await chrome.storage.local.get(['teamWatch', 'voiceNotify']);
+  const ids = Object.keys(teamWatch);
+  if (!ids.length) return;
+  const before = new Map(prev.users.map((u) => [u.id, u.status]));
+  let dirty = false;
+  for (const u of snap.users) {
+    const rule = teamWatch[u.id];
+    if (!rule) continue;
+    const was = before.get(u.id);
+    if (was === undefined || was === u.status) continue;
+    const fired = [];
+    const busy = (s) => ['on-call', 'on-hold', 'dialing', 'ringing'].includes(s);
+    if (rule.events.includes('available') && u.status === 'available' && was !== 'available') fired.push('available');
+    if (rule.events.includes('after-call') && busy(was) && !busy(u.status)) fired.push('after-call');
+    if (rule.events.includes('busy') && busy(u.status) && !busy(was)) fired.push('busy');
+    if (rule.events.includes('dnd') && u.status === 'dnd' && was !== 'dnd') fired.push('dnd');
+    if (rule.events.includes('offline') && u.status === 'offline' && was !== 'offline') fired.push('offline');
+    for (const ev of fired) {
+      const key = `${u.id}|${ev}`;
+      const last = lastNotify.get(key) || 0;
+      if (Date.now() - last < MIN_GAP_MS) continue;
+      lastNotify.set(key, Date.now());
+      const text = {
+        'available': `${u.name} is now available`,
+        'after-call': `${u.name} finished their call`,
+        'busy': `${u.name} is now on a call`,
+        'dnd': `${u.name} is now ${u.raw_status || 'unavailable'}`,
+        'offline': `${u.name} went offline`,
+      }[ev];
+      notify('XTelvoro', text, rule.sound !== false);
+      if (voiceNotify) chrome.tts.speak(text, { rate: 1.0 });
+      if (rule.once !== false) { delete teamWatch[u.id]; dirty = true; break; }
+    }
+  }
+  if (dirty) await chrome.storage.local.set({ teamWatch });
+}
+
+let lastRing = 0;
+async function ringCheck(prev, snap) {
+  if (!prev || !snap.connected || snap.stale) return;
+  if (snap.ringing <= (prev.ringing || 0)) return;
+  const { ringSound = false } = await chrome.storage.local.get('ringSound');
+  if (!ringSound || Date.now() - lastRing < 3000) return;
+  lastRing = Date.now();
+  sendOffscreen({ type: 'beep' }).catch(() => {});
+}
+
+function notify(title, message, sound) {
+  chrome.notifications.create('', { type: 'basic', iconUrl: 'icons/128.png', title, message, silent: !sound, priority: 1 });
+}
+
+// ---- updates: like Telvoro's latest.json source. Chrome cannot replace an
+// unpacked extension by itself, so we check, download the zip and open the
+// extensions page for the drop; a Web Store copy updates on its own.
+function cmpVer(a, b) { const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number); for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; } return 0; }
+async function checkForUpdate(manual) {
+  const { updateUrl } = await chrome.storage.local.get('updateUrl');
+  const current = chrome.runtime.getManifest().version;
+  const result = { current, checked: Date.now(), url: updateUrl || null };
+  if (!updateUrl) { result.error = 'No update source set'; await chrome.storage.local.set({ updateInfo: result }); return result; }
+  try {
+    const r = await fetch(updateUrl + (updateUrl.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const latest = String(j.version || '').trim();
+    if (!latest) throw new Error('latest.json has no "version"');
+    result.latest = latest; result.notes = j.notes || j.changelog || ''; result.zip = j.zip || j.url || j.extension || null;
+    result.available = cmpVer(latest, current) > 0;
+    if (result.available && !manual) {
+      const { notifiedVersion } = await chrome.storage.local.get('notifiedVersion');
+      if (notifiedVersion !== latest) {
+        chrome.notifications.create('xtelvoro-update', { type: 'basic', iconUrl: 'icons/128.png', title: 'XTelvoro ' + latest + ' is available', message: 'Open the side panel → ⚙ → Updates to download it.', priority: 1 });
+        await chrome.storage.local.set({ notifiedVersion: latest });
+      }
+    }
+  } catch (e) { result.error = String(e.message || e); }
+  await chrome.storage.local.set({ updateInfo: result });
+  setBadgeUpdateDot(result.available);
+  return result;
+}
+let updateDot = false;
+function setBadgeUpdateDot(on) { updateDot = !!on; setBadge(); }
+async function downloadUpdate() {
+  const { updateInfo } = await chrome.storage.local.get('updateInfo');
+  if (!updateInfo || !updateInfo.zip) return { ok: false, error: 'No download link in latest.json ("zip")' };
+  const zipUrl = new URL(updateInfo.zip, updateInfo.url || undefined).href;
+  try {
+    const id = await chrome.downloads.download({ url: zipUrl, filename: `XTelvoro-Browser-Extension-${updateInfo.latest}.zip`, conflictAction: 'uniquify' });
+    const done = await new Promise((res) => {
+      const t = setTimeout(() => res({ state: 'timeout' }), 120000);
+      const h = (d) => { if (d.id === id && d.state && d.state.current !== 'in_progress') { clearTimeout(t); chrome.downloads.onChanged.removeListener(h); res({ state: d.state.current }); } };
+      chrome.downloads.onChanged.addListener(h);
+    });
+    if (done.state !== 'complete') return { ok: false, error: 'download ' + done.state };
+    await chrome.tabs.create({ url: 'chrome://extensions/' });
+    return { ok: true, id };
+  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+}
+
+
+// "Update now": check, and when a newer version exists download it straight away.
+async function updateNow() {
+  const info = await checkForUpdate(true);
+  if (info.error) return { ok: false, info, error: info.error };
+  if (!info.available) return { ok: true, info, upToDate: true };
+  const dl = await downloadUpdate();
+  return Object.assign({ info }, dl);
+}
+
+// ---- voice: text-to-speech into the NCC desktop's microphone track ----
+const voiceTabs = new Map();   // tabId -> { hooked, at, url }
+function voiceTabEvent(m, sender) {
+  if (!sender.tab) return;
+  const cur = voiceTabs.get(sender.tab.id) || {};
+  voiceTabs.set(sender.tab.id, Object.assign(cur, { at: Date.now(), url: sender.tab.url, hooked: m.hooked != null ? m.hooked : cur.hooked || 0 }));
+  if (m.type === 'xt-voice-started' || m.type === 'xt-voice-done') chrome.runtime.sendMessage({ type: 'voice-event', event: m }).catch(() => {});
+}
+function voiceState() {
+  const tabs = [...voiceTabs.entries()].map(([id, v]) => ({ id, hooked: v.hooked, url: v.url }));
+  const best = tabs.sort((a, b) => (b.hooked || 0) - (a.hooked || 0))[0] || null;
+  return { tabs, tab: best };
+}
+async function findVoiceTab() {
+  const s = voiceState();
+  if (s.tab) { try { await chrome.tabs.get(s.tab.id); return s.tab.id; } catch { voiceTabs.delete(s.tab.id); } }
+  const tabs = await chrome.tabs.query({ url: ['https://next.nextiva.io/*', 'https://*.nextiva.io/*', 'https://*.thrio.io/*'] }).catch(() => []);
+  return tabs.length ? tabs[0].id : null;
+}
+async function ttsFetch(text) {
+  const { voice = {} } = await chrome.storage.local.get('voice');
+  const provider = voice.provider || 'piper';
+  if (!text || !text.trim()) throw new Error('nothing to say');
+  if (provider === 'piper') {
+    const r = await sendOffscreen({ type: 'piper-say', text, voiceId: voice.piperVoice || 'en_US-lessac-medium' });
+    if (!r || !r.ok) throw new Error((r && r.error) || 'Piper failed');
+    return r;
+  }
+  let url, init;
+  if (provider === 'openai') {
+    if (!voice.openaiKey) throw new Error('No API key — set it in ⚙ → Voice');
+    const base = (voice.openaiBase || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    url = base + '/audio/speech';
+    init = { method: 'POST', headers: { Authorization: 'Bearer ' + voice.openaiKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: voice.openaiModel || 'gpt-4o-mini-tts', voice: voice.openaiVoice || 'alloy', input: text, response_format: 'mp3', speed: Number(voice.speed) || 1 }) };
+  } else if (provider === 'elevenlabs') {
+    if (!voice.elevenKey) throw new Error('No ElevenLabs key — set it in ⚙ → Voice');
+    url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice.elevenVoice || '21m00Tcm4TlvDq8ikWAM')}?output_format=mp3_44100_64`;
+    init = { method: 'POST', headers: { 'xi-api-key': voice.elevenKey, 'Content-Type': 'application/json', Accept: 'audio/mpeg' }, body: JSON.stringify({ text, model_id: voice.elevenModel || 'eleven_turbo_v2_5' }) };
+  } else throw new Error('Unknown voice provider ' + provider);
+  const r = await fetch(url, init);
+  if (!r.ok) { const t = await r.text().catch(() => ''); throw new Error(`TTS ${r.status}: ${t.slice(0, 200)}`); }
+  const buf = new Uint8Array(await r.arrayBuffer());
+  let s = ''; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  return { ok: true, b64: btoa(s), bytes: buf.length, provider };
+}
+async function voiceSay(msg) {
+  try {
+    const tabId = await findVoiceTab();
+    if (!tabId) return { ok: false, error: 'No NCC agent desktop tab found — open next.nextiva.io in this browser (reload it once after installing XTelvoro)' };
+    const { voice = {} } = await chrome.storage.local.get('voice');
+    const tts = await ttsFetch(msg.text);
+    const id = 'say' + Date.now();
+    const r = await chrome.tabs.sendMessage(tabId, { target: 'voice-tab', type: 'say', b64: tts.b64, id, mode: voice.mode || 'duck', monitor: !!voice.monitor }).catch((e) => ({ error: String(e.message || e) }));
+    if (!r || r.error) return { ok: false, error: 'Desktop tab did not answer' + (r && r.error ? ': ' + r.error + ' (reload that tab)' : '') };
+    const st = voiceTabs.get(tabId) || {};
+    return { ok: true, id, bytes: tts.bytes, hooked: st.hooked || 0, tabId };
+  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+}
+async function voiceStop() {
+  const tabId = await findVoiceTab(); if (!tabId) return { ok: false };
+  await chrome.tabs.sendMessage(tabId, { target: 'voice-tab', type: 'stop' }).catch(() => {});
+  return { ok: true };
+}

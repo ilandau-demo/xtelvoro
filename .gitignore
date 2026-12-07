@@ -1,0 +1,10 @@
+# the extension's private signing key: never ship, never commit
+.extkey/
+*.pem
+# build output / scratch
+build/
+dist/
+node_modules/
+*.log
+.DS_Store
+Thumbs.db

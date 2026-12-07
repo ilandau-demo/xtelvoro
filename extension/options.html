@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>XTelvoro — options</title><link rel="stylesheet" href="sidepanel.css"></head>
+<body>
+<section>
+  <h1>XTelvoro — options</h1>
+  <label><input type="checkbox" id="voiceNotify"> Speak availability notifications (uses the browser's TTS)</label>
+  <h2>Status mapping</h2>
+  <p class="muted">Thrio statuses are configurable per tenant. Each rule maps words found in the raw status (case-insensitive, first match wins) to one of: available, ringing, dialing, on-call, on-hold, dnd, offline. Statuses seen on your tenant so far are listed below the editor.</p>
+  <textarea id="rules" rows="14" spellcheck="false"></textarea>
+  <div class="row"><button id="resetRules">Reset to defaults</button><button id="saveRules" class="primary">Save</button></div>
+  <p id="seen" class="muted"></p>
+  <p class="muted"><button id="openPanel">Open the side panel</button></p>
+</section>
+<script src="thrio.js"></script>
+<script src="options.js"></script>
+</body></html>

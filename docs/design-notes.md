@@ -1,0 +1,124 @@
+# XTelvoro — design notes (1.2.0, 2026-12-07)
+
+Chrome/Edge MV3 extension for Nextiva Contact Center / Thrio. Started as the
+"team presence only" sibling of Telvoro with the XSI engine swapped for Thrio;
+1.x matches Telvoro's shape (dialer, call control, phrases, speak into the
+call, texts, recent, updates, 8 accounts, Piper voice). Extension only — no
+desktop app. The release zip is **flat** (manifest.json at the zip root).
+
+**Extension ID is pinned**: `manifest.key` → `hejpcojgiaghgfdnfpckjfhinicgloml`.
+The private key (`xtelvoro-signing-key.pem`) is kept outside the repository;
+a Web Store upload strips `key` (`build.sh` does).
+
+## Verified on live tenants (next.nextiva.io → uw1-1.prod.nextiva.io / *.thrio.io)
+- Auth `GET <login server>/provider/token-with-authorities` (Basic) →
+  `{location, clientLocation, token}`; then `Authorization: <token>` (no
+  Bearer); `POST {location}/users/api/login {}` → merged user+session record
+  (`_id`, `tenantId`, `settings.general.defaultCampaignId`,
+  `personalInboxCampaignId`, `personalInboxNumber`, `authorities`…).
+- Directory `GET /data/api/types/user?rows=500` (no live status); catalog
+  `GET /data/api/types/status` (type codes); **live state
+  `GET /data/api/types/session`** — row `_id` = user id, `status` = numeric
+  code: 0 Available, 1 Logged in, 2 Logged out, 3 not-ready, 4 no answer,
+  −1 Working, −2 Wrap-up, **−3 Busy (On Call)**; `statusStartedAt`. Users
+  with no row = offline. `activeChannels` is channel *config*, not live calls.
+- **Workitems `GET /users/api/workitems`** → `{objects:[…]}`: `workitemId`
+  (= `callId` = `_id`), `channelType`, `type` (OutboundCall…),
+  `state`/`actualState`, `ownedById`, `agentUsername`, `contact`,
+  `displayName`, `fromAddress`, `originalToAddress`, `callerId`, `campaignId`,
+  `deviceId`, `mute`, `record`, `actions`, `chatMessages`. Carries
+  `currentUser` with SIP password / PIN / TURN token — stripped before display.
+- Call control (HAR-confirmed): every request sends `deviceid:
+  <workitem.deviceId>` and `nextiva-platform: next2`.
+  `POST /users/api/calls/{callId}/hold`, `…/bridge` (resume),
+  `GET /users/api/calls/muteme` / `DELETE` (unmute),
+  `POST …/{callId}/usertransfer/{userId} {}`; warm transfer =
+  `POST /users/api/users/{userId}/calls {campaignId, clientContext.transferContext
+  {sourceWorkitemId, transferee{id:contactId}}}` → `{workitemId:"AG-…"}` then
+  `POST /users/api/calls/warmtransfer {workitems:[source, AG]}`; conference =
+  `POST /users/api/users/{userId}/calls {campaignId}` then
+  `POST /users/api/calls/conferenceall {addMe:true, eventName:"Conference All",
+  workitems:[AG, source]}`.
+- From the docs, exercised against the mock but not yet confirmed live:
+  `hangup`, `dtmf/{digits}`, `record` (POST/DELETE), `externaltransfer
+  {number, campaignId}`, `queuetransfer/{queueId} {priority}`,
+  `workitems/{id}/disposition {dispositionId}`, `POST /users/api/calls {to,
+  campaignId, fromAddressOption}`, `POST /users/api/sms {to, campaignId,
+  fromAddressOption, message}`, `GET /data/api/types/{campaign|queue|disposition|contact}`.
+- SMS: agent texts belong to the **personal-inbox campaign**; new texts default
+  to `personalInboxCampaignId` (Text tab has its own campaign + sender pickers),
+  replies inside an SMS engagement use that workitem's `campaignId`.
+
+## Storage
+- `local.accounts` = `[{id, label, enabled, authHost, username, password,
+  hide[], transport, pollSec, statusField, sessionLogin, statusSource, ws,
+  statusRules}]` (≤ 8); `local.currentAccount` = id the Team/Phone/Text tabs
+  act on. A 1.1 `local.teamOnly` is migrated to `accounts[0]` (`a1`).
+- `session.teams` = `{accountId: snapshot}`; `session.ccLog`.
+- `local.teamPrefs` = `{view, compact, myName, fromOption, smsFromOption,
+  presetSend, acct: {accountId: {campaign, smsCampaign}}}`; `teamWatch`,
+  `teamFavs`, `teamGroups`, `smsPresets`, `sayPresets`, `recent`,
+  `callActions` (overrides the built-in map), `updateUrl`, `updateInfo`,
+  `voice` = `{provider: piper|openai|elevenlabs, piperVoice, openaiBase/Key/
+  Model/Voice, elevenKey/Voice/Model, mode: duck|mix, monitor}`.
+
+## Pieces
+- `thrio.js`: `ThrioClient` (login/session, `getAll` offset paging, catalogs
+  `campaigns/queuesList/dispositions/contactsSearch`, `callAction(actions,
+  name, ctx)` template runner — placeholders `{location} {me} {workitem}
+  {callId} {target} {number} {numberJson} {messageJson} {campaign}
+  {fromOption} {contactId} {consult} {queue} {disposition} {digits}
+  {priority} {deviceId} {workitemType} {targetName}`, POST→PUT fallback on
+  404/405 unless `fallbackMethod:false`); `PresenceEngine` (poll every 3 s:
+  sessions + workitems; directory every 60 s; `summariseWorkitem`; snapshot
+  `me` = `{on_call, workitems[], default_campaign, inbox_campaign,
+  inbox_number…}`; the logged-in user is hidden).
+- `offscreen.js`: `engines: Map<accountId, PresenceEngine>`; every message
+  carries `account`. Hosts Piper: `piper/piper-bundle.js` (esbuild of
+  `@mintplex-labs/piper-tts-web` 1.0.5 + `onnxruntime-web` 1.18 +
+  `@diffusionstudio/piper-wasm`, node built-ins shimmed), `wasmPaths` →
+  vendored `piper_phonemize.wasm/.data` and `ort/*.wasm`; `TtsSession.create`
+  with `numThreads = 1`; `predict(text)` → WAV → base64. Needs
+  `content_security_policy.extension_pages: script-src 'self' 'wasm-unsafe-eval'`.
+- `background.js`: `DEFAULT_ACTIONS` (the documented map), `migrateAccounts`
+  / `syncEngine` (start/stop one engine per enabled account), `lastSnaps`,
+  aggregated badge, alerts, ring beep; routes `get-team` → `{teams, current}`,
+  `get-health` (`all:true` for every account), `call-action` / `refs` /
+  `contacts` / `me-session` (with `account`), `piper-*`, `voice-*`,
+  `check-update` / `download-update` / `update-now`. Updates: `updateUrl` →
+  `latest.json {version, zip, notes}`, checked on demand and every 6 h,
+  `chrome.downloads` then `chrome://extensions` (Chrome cannot replace an
+  unpacked extension itself). Voice: `ttsFetch` → Piper (offscreen) or
+  OpenAI-compatible `/audio/speech` or ElevenLabs → `chrome.tabs.sendMessage
+  (desktopTab, {target:'voice-tab', type:'say', b64})`.
+- Content scripts (next.nextiva.io, *.nextiva.io, *.thrio.io, *.thrio.com,
+  all frames, document_start): `inject.js` (MAIN world) wraps
+  `navigator.mediaDevices.getUserMedia` — mic → `micGain` →
+  `MediaStreamDestination`, `ttsGain` → same destination (+ `monitorGain` →
+  speakers when "let me hear it too"); the returned track is labelled
+  "(XTelvoro)"; `say(b64)` decodes with `decodeAudioData`, ducks the mic in
+  duck mode; posts `xt-voice-ready/state/started/done`. `voicebridge.js`
+  (isolated world) relays `window.postMessage` ↔ `chrome.runtime`. The mic
+  hooks when the desktop next opens it (place/answer a call) after the tab was
+  loaded with XTelvoro installed.
+- `sidepanel.js`: `accounts / current / teams`, `setCurrent(id)`,
+  `allEngagements()` (every account's workitems tagged with `account`),
+  `renderCallPanel()`, `callAction(name, target, w)` → `call-action` with
+  `account: w.account`; refs cached per account (`refsBy`); setup form doubles
+  as add/edit (`editingId`); ⚙ Accounts list; Piper voice UI (`piper-voices`,
+  `piper-download` with `piper-status` polling, `piper-remove`); Updates
+  (`update-now`).
+- Tests: `tests/mock_thrio.js` (every endpoint above + `/__test/*` controls,
+  a fake `/v1/audio/speech`, `/updates/latest.json`, a `/desktop` page that
+  opens the microphone) and `tests/e2e.js` (Playwright `channel:'chromium'`,
+  persistent context, `--load-extension`, fake media device; the test copy
+  pre-grants the mock origin and lets both content scripts run on the mock
+  desktop page). 20 scenarios, ~1 minute, no network.
+
+## Open / ideas
+- Live confirmation of: SMS on the inbox campaign; dial, externaltransfer,
+  queuetransfer, dtmf, record, disposition, hangup; the getUserMedia hook on
+  the real desktop (WebRTC in-page; `all_frames:true` covers an iframe mic);
+  Piper synthesis in the user's browser (voice download needs huggingface.co).
+- Set own ACD status (`POST /users/api/status` — 405 on GET — body unknown).
+- Transcript of what was said/heard (Telvoro has STT).

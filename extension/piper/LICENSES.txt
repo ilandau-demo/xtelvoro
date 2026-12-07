@@ -1,0 +1,5 @@
+piper-bundle.js bundles:
+- @mintplex-labs/piper-tts-web 1.0.5 (MIT) — browser port of Piper TTS
+- onnxruntime-web 1.18.0 (MIT) — ort-wasm-simd.wasm / ort-wasm.wasm in ort/
+- @diffusionstudio/piper-wasm 1.0.0 (MIT) — piper_phonemize.wasm / .data (espeak-ng data, GPL-3.0)
+Voice models are downloaded on first use from https://huggingface.co/diffusionstudio/piper-voices (per-voice licences there; rhasspy/piper, MIT).
