@@ -128,7 +128,7 @@
     }
     if (!status) status = text ? 'ready' : 'pending';
     if (status === 'ready' && !text) text = null;
-    return { status, text: text ? String(text).slice(0, 2000) : null, path };
+    return { status, text: text ? String(text).slice(0, 200000) : null, path };   // HTML from the desktop's editor; keep it whole
   }
   function summariseWorkitem(w) {
     const c = w.contact || {};

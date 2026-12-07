@@ -210,6 +210,14 @@ body.oncall .person .callbtn, body.oncall .person .ic small { display: none; }
 
 .recent button[data-a="contact"].known { color: var(--accent); }
 .wi .wbody .who .ct { font-size: 11px; color: var(--accent); margin-left: 4px; cursor: pointer; }
+/* call summary viewer / editor: the desktop's HTML assumes a white page */
+dialog.wide { width: min(600px, 96vw); }
+.summary { background: #fff; color: #111; border-radius: 8px; padding: 10px 12px; max-height: 55vh; overflow: auto; font: 13px/1.45 Inter, "Segoe UI", system-ui, sans-serif; }
+.summary[contenteditable="true"] { outline: 2px solid var(--accent); }
+.summary ul, .summary ol { padding-left: 20px; }
+.summary h1, .summary h2, .summary h3 { margin: 10px 0 4px; }
+.toolbar button { padding: 2px 7px; min-width: 28px; }
+.wi .wacts button[data-summary] { font-size: 12px; }
 /* type-ahead under the dialer / To field: teammates and CRM contacts */
 .hits { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 6px; max-height: 220px; overflow: auto; background: var(--bg); }
 .hits .contact { padding: 5px 8px; border-radius: 0; }

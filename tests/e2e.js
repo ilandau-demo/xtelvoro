@@ -283,19 +283,33 @@ async function main() {
     expect(!opts.some((o) => /Text handled|Other campaign/.test(o)), 'other campaigns\' dispositions hidden');
     await page.selectOption('#wiList .wi.wrapup select[data-dispo]', 'd-ok');
     expect((await gate()).disabled, 'still gated after picking (summary pending)');
-    await ctl('summary', { id: w.workitemId, text: 'Customer asked about pricing; sent the quote.' });
+    // the summary arrives as HTML from the desktop's editor (with something that must not run)
+    await ctl('summary', { id: w.workitemId, text: '<div style="background:#1f3a5f;color:#fff;padding:8px"><h3 style="margin:0">Interaction overview</h3></div><ul><li>Customer asked about pricing; sent the quote.</li><li>Follow-up Friday</li></ul><script>window.__pwned=1</script><p onclick="alert(1)">Plain summary</p>' });
     await waitFor(async () => !(await gate()).disabled, { what: 'Dispose enabled once the summary is done' });
     expect(/summary ready/.test((await wis()).find((x) => /WRAP-UP/.test(x.meta)).meta), 'summary ready shown');
     await page.click('#wiList .wi.wrapup .wbody');
     await waitFor(() => page.$eval('#wdlg', (d) => d.open), { what: 'details' });
     const det = await page.$eval('#wdFields', (e) => e.textContent);
-    expect(det.includes('Customer asked about pricing') && det.includes('summary ready') && det.includes('(probe)'), 'summary found through the single-workitem record: ' + det.slice(det.indexOf('Wrap-up'), det.indexOf('Wrap-up') + 120));
+    expect(det.includes('Customer asked about pricing') && !det.includes('<li>') && det.includes('summary ready') && det.includes('(probe)'), 'summary (as text preview) found through the single-workitem record: ' + det.slice(det.indexOf('Wrap-up'), det.indexOf('Wrap-up') + 160));
     await page.evaluate(() => document.querySelector('#wdlg').close());
+    // 📝 on the card: rendered HTML, scripts/handlers stripped; edit → saved version travels with the disposition
+    await page.click('#wiList .wi.wrapup button[data-summary]');
+    await waitFor(() => page.$eval('#smdlg', (d) => d.open), { what: 'summary dialog' });
+    const view = await page.$eval('#smView', (e) => ({ h3: e.querySelectorAll('h3').length, li: e.querySelectorAll('li').length, script: e.querySelectorAll('script').length, onclick: !!e.querySelector('[onclick]'), bg: e.querySelector('div') && e.querySelector('div').style.background }));
+    expect(view.h3 === 1 && view.li === 2 && view.script === 0 && !view.onclick && /1f3a5f|31, 58, 95/.test(view.bg || ''), 'rendered with styles, sanitised: ' + JSON.stringify(view));
+    expect(!(await page.evaluate(() => window.__pwned)), 'no script executed');
+    await page.click('#smEdit');
+    expect((await page.$eval('#smView', (e) => e.contentEditable)) === 'true', 'editor on');
+    await page.evaluate(() => { const v = document.querySelector('#smView'); v.innerHTML += '<p><b>Edited by test</b></p>'; });
+    await page.click('#smSave');
+    await waitFor(() => page.$eval('#smNote', (e) => /Edited here/.test(e.textContent)), { what: 'saved note' });
+    await page.evaluate(() => document.querySelector('#smdlg').close());
+    expect((await page.$eval('#wiList .wi.wrapup button[data-summary]', (b) => b.textContent)) === '📝*', 'card marks the edited summary');
     const n = (await log()).length;
     expect((await page.$eval('#wiList .wi.wrapup select[data-dispo]', (s) => s.value)) === 'd-ok', 'choice kept across re-renders');
     await page.click('#wiList .wi.wrapup button[data-dispose]');
     const l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/workitems/${w.workitemId}/disposition`), { what: 'disposition request' });
-    expect(l.method === 'POST' && l.body.dispositionId === 'd-ok' && l.body.id === 'd-ok' && l.body.mediaType === 'InboundCall' && /pricing/.test(l.body.summary), 'POST disposition like the NCC desktop (id, mediaType, summary) + dispositionId: ' + JSON.stringify(l.body));
+    expect(l.method === 'POST' && l.body.dispositionId === 'd-ok' && l.body.id === 'd-ok' && l.body.mediaType === 'InboundCall' && /pricing/.test(l.body.summary) && /Edited by test/.test(l.body.summary) && !/<script/.test(l.body.summary), 'POST disposition like the NCC desktop (id, mediaType, edited HTML summary) + dispositionId: ' + JSON.stringify(l.body).slice(0, 300));
     await waitFor(async () => !(await wis()).length, { what: 'card gone' });
     await ctl('wrapup', { on: false }); await ctl('status', { user: 'u-ian', code: 0 });
   });

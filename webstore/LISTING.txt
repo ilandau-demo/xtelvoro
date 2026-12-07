@@ -1,4 +1,4 @@
-CHROME WEB STORE LISTING - XTelvoro, extension 1.2.8
+CHROME WEB STORE LISTING - XTelvoro, extension 1.2.9
 ====================================================
 (paste these into the Developer Dashboard; steps are in STEPS.md)
 

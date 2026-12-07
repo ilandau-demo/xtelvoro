@@ -543,10 +543,11 @@ let selectedWi = null, lastWiSig = '';
 const wiOverride = new Map();
 function applyOverride(w) {
   const o = wiOverride.get(w.id);
-  if (!o) return w;
+  if (!o) return summaryEdits.has(w.id) ? Object.assign({}, w, { summary: Object.assign({}, w.summary || { status: 'ready', path: null }, { text: summaryEdits.get(w.id), status: 'ready', edited: true }) }) : w;
   // "gone" hides a card the moment an action ends it; a hang-up that turns into
   // a wrap-up card (NCC) must show again, a disposition must not
   if (o.gone) { if ((o.unlessWrapup && w.wrapup) || Date.now() - o.at > 45000) wiOverride.delete(w.id); else return null; }
+  if (summaryEdits.has(w.id)) w = Object.assign({}, w, { summary: Object.assign({}, w.summary || { status: 'ready', path: null }, { text: summaryEdits.get(w.id), status: 'ready', edited: true }) });
   const fresh = Object.assign({}, w);
   let keep = false;
   for (const k of ['on_hold', 'muted', 'recording']) if (o[k] !== undefined) { if (w[k] === o[k] || Date.now() - o.at > 45000) delete o[k]; else { fresh[k] = o[k]; keep = true; } }
@@ -613,6 +614,8 @@ function renderEngagements(wis) {
       <span class="wbody"><div class="who">${tag}${esc(who)}${ctLink}</div><div class="meta">${esc(meta)}${meta ? ' · ' : ''}#${esc(String(w.id).slice(-6))} · tap for details</div></span>
       <span class="wacts">${w.wrapup ? wrapupControls(w) : (w.type === 'voice' ? `<button data-act="${w.on_hold ? 'resume' : 'hold'}" class="${w.on_hold ? 'on' : ''}">${w.on_hold ? 'Resume' : 'Hold'}</button><button data-act="${w.muted ? 'unmute' : 'mute'}" class="${w.muted ? 'on' : ''}">${w.muted ? 'Unmute' : 'Mute'}</button>` : `<button data-text title="Open in Text">💬 Reply</button>`)}<button data-menu title="More">⋯</button>
         <span class="menu">${w.type === 'voice' && !w.wrapup ? `<button data-x="transfer">⇥ Transfer to number…</button><button data-x="transfer_queue">⇥ Transfer to queue…</button><button data-x="warm">⇆ Warm transfer to number…</button><button data-x="conference">⊕ Conference a number…</button><button data-x="${w.recording ? 'record_stop' : 'record'}">${w.recording ? '⏺ Stop recording' : '⏺ Record'}</button><button data-x="tones">🔢 Send tones (keypad)</button>` : ''}<button data-x="disposition">${w.wrapup ? '✔ Dispose now (skip the wait)…' : '✔ Wrap up / disposition…'}</button>${w.wrapup ? '' : '<button data-x="hangup" class="danger">⏹ End engagement</button>'}</span></span>`;
+    const smb = d.querySelector('button[data-summary]'); if (smb) smb.addEventListener('click', (e) => { e.stopPropagation(); selectedWi = w.id; openSummary(w); });
+    if (w.wrapup && w.summary && w.summary.status === 'ready' && !summaryToasted.has(w.id)) { summaryToasted.add(w.id); showToast(`Summary ready — ${wiLabel(w).who} (📝 on the card)`); }
     const dsel = d.querySelector('select[data-dispo]');
     if (dsel) {
       dsel.addEventListener('click', (e) => e.stopPropagation());
@@ -649,7 +652,8 @@ function wrapupControls(w) {
   const camp = (r.campaigns || []).find((c) => c.id === w.campaign);
   const chosen = chosenDispo.get(w.id) || '';
   const opts = `<option value="">${esc(how === 'campaign' ? `Disposition (${camp ? camp.name : 'campaign'})…` : 'Disposition…')}</option>` + list.map((d) => `<option value="${esc(d.id)}" ${d.id === chosen ? 'selected' : ''}>${esc(d.name)}${d.code != null ? ` (${esc(d.code)})` : ''}</option>`).join('');
-  return `<select data-dispo title="${esc(how === 'campaign' ? 'Dispositions of this campaign' : 'All dispositions (the campaign lists none of its own)')}">${opts}</select><button data-dispose class="${gate.ok ? 'primary' : ''}" ${gate.ok && chosen ? '' : 'disabled'} title="${esc(gate.note || (chosen ? 'Dispose this engagement' : 'Pick a disposition first'))}">${gate.ok ? 'Dispose' : '⏳ Dispose'}</button>`;
+  const sm = w.summary && w.summary.text ? `<button data-summary title="${esc(w.summary.edited ? 'Summary (edited) — view / edit' : 'View / edit the call summary')}">📝${w.summary.edited ? '*' : ''}</button>` : '';
+  return `${sm}<select data-dispo title="${esc(how === 'campaign' ? 'Dispositions of this campaign' : 'All dispositions (the campaign lists none of its own)')}">${opts}</select><button data-dispose class="${gate.ok ? 'primary' : ''}" ${gate.ok && chosen ? '' : 'disabled'} title="${esc(gate.note || (chosen ? 'Dispose this engagement' : 'Pick a disposition first'))}">${gate.ok ? 'Dispose' : '⏳ Dispose'}</button>`;
 }
 document.addEventListener('click', () => { for (const m of document.querySelectorAll('.wi .menu.open')) m.classList.remove('open'); });
 function askNumber(action, w) {
@@ -678,8 +682,9 @@ function openWorkitem(w) {
     ['Contact', w.contact], ['Number', w.number], ['Email', w.email], ['Caller ID', w.caller_id], ['From', w.from], ['To', w.to], ['Location', w.location], ['Subject', w.subject],
     ['Started', fmt(w.started)], ['Contact ID', w.contact_id, 'mono'], ['Conversation', w.conversation_id, 'mono'], ['Campaign', w.campaign, 'mono'], ['Queue', w.queue, 'mono'],
     ['Allowed actions', w.actions ? w.actions.join(', ') : ''], ['Owner', w.agent || w.owner], ['Device', w.device_id ? `${w.device_id} (${w.device_type || '?'})` : '', 'mono'],
-    ['Wrap-up', w.wrapup ? `${summaryLabel(w)}${w.summary && w.summary.path ? ' (field ' + w.summary.path + ')' : ''} · ${canDispose(w).ok ? 'disposition allowed' : canDispose(w).note}` : ''], ['Summary', w.summary && w.summary.text],
+    ['Wrap-up', w.wrapup ? `${summaryLabel(w)}${w.summary && w.summary.path ? ' (field ' + w.summary.path + ')' : ''}${w.summary && w.summary.edited ? ' · edited here' : ''} · ${canDispose(w).ok ? 'disposition allowed' : canDispose(w).note}` : ''], ['Summary', w.summary && w.summary.text ? summaryPreview(w.summary.text) : ''],
   ].filter(([, v]) => v);
+  $('#wdSummary').hidden = !(w.summary && w.summary.text); $('#wdSummary').onclick = () => openSummary(w);
   $('#wdFields').innerHTML = rows.map(([k, v, cls]) => `<span class="k">${esc(k)}</span><span class="${cls || ''}">${esc(v)}</span>`).join('');
   $('#wdRaw').textContent = '';
   chrome.runtime.sendMessage({ type: 'get-health', account: w.account || current }).then((h) => {
@@ -1491,6 +1496,53 @@ function trackRecentFromWorkitems(me0, account) {
     addRecent({ kind: w.type === 'voice' ? 'call' : 'sms', direction: w.direction || 'inbound', number: w.number || '', name: w.contact || '', contactId: w.contact_id || null, campaign: w.campaign || null, workitem: w.id, channel: w.type, account: account || current });
   }
 }
+// ---- call summary: HTML from the desktop's editor, shown rendered and editable ----
+const summaryEdits = new Map();     // workitem id -> edited HTML (sent with the disposition)
+const summaryToasted = new Set();
+const isHtml = (t) => /<\/?[a-z][\s\S]*>/i.test(String(t || ''));
+function sanitizeHtml(html) {
+  const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  for (const el of doc.querySelectorAll('script,style,iframe,frame,object,embed,link,meta,form,input,button,textarea,select,template,base')) el.remove();
+  for (const el of doc.body.querySelectorAll('*')) for (const a of [...el.attributes]) { const n = a.name.toLowerCase(); if (n.startsWith('on') || n === 'srcdoc' || ((n === 'href' || n === 'src' || n === 'xlink:href' || n === 'action') && /^\s*(javascript|data|vbscript):/i.test(a.value))) el.removeAttribute(a.name); }
+  return doc.body.innerHTML;
+}
+const textToHtml = (t) => String(t || '').split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
+function summaryHtml(text) { return isHtml(text) ? sanitizeHtml(text) : textToHtml(text); }
+function summaryPreview(text) { const d = document.createElement('div'); d.innerHTML = summaryHtml(text); const t = d.textContent.replace(/\s+/g, ' ').trim(); return t.length > 180 ? t.slice(0, 177) + '…' : t; }
+let smCurrent = null;    // { w, original }
+function smMode(editing) {
+  $('#smBar').hidden = !editing; $('#smEdit').hidden = editing; $('#smSave').hidden = !editing; $('#smCancel').hidden = !editing;
+  $('#smView').contentEditable = editing ? 'true' : 'false';
+  if (!editing) { $('#smSrc').hidden = true; $('#smView').hidden = false; }
+}
+function openSummary(w) {
+  const d = $('#smdlg'); smCurrent = { w, original: w.summary && w.summary.text || '' };
+  $('#smTitle').textContent = `Summary · ${wiLabel(w).who}`;
+  $('#smView').innerHTML = summaryHtml(smCurrent.original);
+  $('#smNote').textContent = `${w.summary && w.summary.edited ? 'Edited here — this version is sent with the disposition.' : 'As generated by the Contact Center' + (w.summary && w.summary.path ? ' (' + w.summary.path + ')' : '') + '. Edit to change what is sent with the disposition.'}`;
+  smMode(false);
+  if (!d.open) d.showModal();
+}
+$('#smEdit').addEventListener('click', () => { smMode(true); $('#smView').focus(); });
+$('#smCancel').addEventListener('click', () => { $('#smView').innerHTML = summaryHtml(smCurrent ? smCurrent.original : ''); smMode(false); });
+$('#smSave').addEventListener('click', () => {
+  if (!smCurrent) return;
+  if (!$('#smSrc').hidden) $('#smView').innerHTML = sanitizeHtml($('#smSrc').value);
+  const html = sanitizeHtml($('#smView').innerHTML);
+  summaryEdits.set(smCurrent.w.id, html);
+  smCurrent.w.summary = Object.assign({}, smCurrent.w.summary || {}, { text: html, status: 'ready', edited: true }); smCurrent.original = html;
+  $('#smNote').textContent = 'Edited here — this version is sent with the disposition.';
+  smMode(false); lastWiSig = ''; renderCallPanel(); showToast('Summary saved');
+});
+$('#smSource').addEventListener('click', () => {
+  const src = $('#smSrc'), view = $('#smView');
+  if (src.hidden) { src.value = view.innerHTML; src.hidden = false; view.hidden = true; }
+  else { view.innerHTML = sanitizeHtml(src.value); src.hidden = true; view.hidden = false; }
+});
+for (const b of document.querySelectorAll('#smBar button[data-cmd]')) b.addEventListener('mousedown', (e) => { e.preventDefault(); if (!$('#smSrc').hidden) return; document.execCommand(b.dataset.cmd, false, b.dataset.arg || null); $('#smView').focus(); });
+$('#smCopyText').addEventListener('click', () => navigator.clipboard.writeText($('#smView').textContent.trim()).then(() => showToast('Summary text copied')));
+$('#smCopyHtml').addEventListener('click', () => navigator.clipboard.writeText($('#smView').innerHTML).then(() => showToast('Summary HTML copied')));
+
 // ---- CRM contacts for Recent ----
 // contactCache: number digits -> { id, name, account, at } (storage.local), so a
 // number seen once is named everywhere without another lookup.

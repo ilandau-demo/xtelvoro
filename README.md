@@ -44,7 +44,9 @@ transfer to a number or a queue, warm transfer or conference with a number
 record, keypad tones, wrap-up/disposition, end. Tap a card for the full
 details, including the workitem ID. On NCC a finished call stays as a
 **Wrap-up** card: pick one of the campaign's dispositions and **Dispose** —
-the button waits until the call-summary service has finished.
+the button waits until the call-summary service has finished, and 📝 opens the
+generated summary rendered as the desktop shows it, with a built-in editor —
+what you save is what the disposition sends.
 
 **Phone** — dialer that searches as you type: an extension, number or name
 lists matching teammates (with live status) and CRM contacts, each with 📞 /

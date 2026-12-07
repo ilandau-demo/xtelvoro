@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.9 — 2026-12-07 — call summary viewer and editor
+- **The NCC call summary is shown the way the desktop renders it.** The
+  summary arrives as HTML from the desktop's editor; 📝 on the wrap-up card
+  (and *Open summary* in the engagement details) opens it rendered — headings,
+  lists, colours — in a viewer. **✎ Edit** turns it into a built-in rich-text
+  editor (bold, italic, underline, lists, heading, clear, HTML source view);
+  **Save** keeps your version and that is what goes out with the disposition,
+  like editing it in the desktop. Copy as text or as HTML. A toast says when
+  the summary is ready. Scripts, frames and event handlers in the HTML are
+  stripped before display; nothing is loaded from outside the extension.
+- Summaries are no longer cut at 2,000 characters.
+- The details dialog shows a one-line text preview instead of raw markup.
+
 ## 1.2.8 — 2026-12-07 — dial or text by name, extension or number
 - **Type-ahead in the dialer and in the Text "To" field.** As you type an
   extension, a number or a name, matching **teammates** (name, extension,

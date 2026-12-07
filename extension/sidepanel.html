@@ -183,9 +183,27 @@
   <form method="dialog">
     <h2 id="wdTitle"></h2>
     <div id="wdFields" class="fields"></div>
-    <div class="row inline"><button type="button" id="wdCopyId">Copy workitem ID</button><button type="button" id="wdCopyJson">Copy JSON</button></div>
+    <div class="row inline"><button type="button" id="wdSummary" hidden>📝 Open summary</button><button type="button" id="wdCopyId">Copy workitem ID</button><button type="button" id="wdCopyJson">Copy JSON</button></div>
     <details><summary>Raw workitem</summary><pre id="wdRaw" class="out"></pre></details>
     <div class="row"><button value="close" class="primary">Close</button></div>
+  </form>
+</dialog>
+
+<!-- CALL SUMMARY (HTML from the agent desktop's editor): view / edit -->
+<dialog id="smdlg" class="wide">
+  <form method="dialog">
+    <h2 id="smTitle">Summary</h2>
+    <div id="smBar" class="row inline toolbar" hidden>
+      <button type="button" data-cmd="bold" title="Bold"><b>B</b></button><button type="button" data-cmd="italic" title="Italic"><i>I</i></button><button type="button" data-cmd="underline" title="Underline"><u>U</u></button>
+      <button type="button" data-cmd="insertUnorderedList" title="Bulleted list">• list</button><button type="button" data-cmd="insertOrderedList" title="Numbered list">1. list</button>
+      <button type="button" data-cmd="formatBlock" data-arg="h3" title="Heading">H</button><button type="button" data-cmd="formatBlock" data-arg="p" title="Paragraph">¶</button><button type="button" data-cmd="removeFormat" title="Clear formatting">Tx</button>
+      <button type="button" id="smSource" title="Edit the HTML">&lt;/&gt;</button>
+    </div>
+    <div id="smView" class="summary"></div>
+    <textarea id="smSrc" rows="12" spellcheck="false" hidden></textarea>
+    <div class="row inline"><button type="button" id="smEdit">✎ Edit</button><button type="button" id="smSave" class="primary" hidden>Save</button><button type="button" id="smCancel" hidden>Cancel</button><span class="sp"></span><button type="button" id="smCopyText">Copy text</button><button type="button" id="smCopyHtml">Copy HTML</button></div>
+    <div class="small muted" id="smNote"></div>
+    <div class="row"><button value="close">Close</button></div>
   </form>
 </dialog>
 
