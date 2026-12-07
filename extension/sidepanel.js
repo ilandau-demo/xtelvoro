@@ -607,9 +607,10 @@ function renderEngagements(wis) {
   for (const w of wis) {
     const { who, meta } = wiLabel(w);
     const tag = accounts.length > 1 ? `<span class="acctTag" title="Account">${esc(acctLabel(w.account))}</span>` : '';
+    const ctLink = w.contact_id ? `<span class="ct" data-ct title="Open contact">👤</span>` : (w.number && !w.consult ? `<span class="ct" data-ct-add title="Add to contacts">👤+</span>` : '');
     const d = document.createElement('div'); d.className = 'wi' + (w.id === selectedWi ? ' sel' : '') + (w.consult ? ' consult' : '') + (w.wrapup ? ' wrapup' : '');
     d.innerHTML = `<span class="radio"></span><span class="wicon" title="${esc(w.type || '')}">${w.icon || '🔹'}</span>
-      <span class="wbody"><div class="who">${tag}${esc(who)}</div><div class="meta">${esc(meta)}${meta ? ' · ' : ''}#${esc(String(w.id).slice(-6))} · tap for details</div></span>
+      <span class="wbody"><div class="who">${tag}${esc(who)}${ctLink}</div><div class="meta">${esc(meta)}${meta ? ' · ' : ''}#${esc(String(w.id).slice(-6))} · tap for details</div></span>
       <span class="wacts">${w.wrapup ? wrapupControls(w) : (w.type === 'voice' ? `<button data-act="${w.on_hold ? 'resume' : 'hold'}" class="${w.on_hold ? 'on' : ''}">${w.on_hold ? 'Resume' : 'Hold'}</button><button data-act="${w.muted ? 'unmute' : 'mute'}" class="${w.muted ? 'on' : ''}">${w.muted ? 'Unmute' : 'Mute'}</button>` : `<button data-text title="Open in Text">💬 Reply</button>`)}<button data-menu title="More">⋯</button>
         <span class="menu">${w.type === 'voice' && !w.wrapup ? `<button data-x="transfer">⇥ Transfer to number…</button><button data-x="transfer_queue">⇥ Transfer to queue…</button><button data-x="warm">⇆ Warm transfer to number…</button><button data-x="conference">⊕ Conference a number…</button><button data-x="${w.recording ? 'record_stop' : 'record'}">${w.recording ? '⏺ Stop recording' : '⏺ Record'}</button><button data-x="tones">🔢 Send tones (keypad)</button>` : ''}<button data-x="disposition">${w.wrapup ? '✔ Dispose now (skip the wait)…' : '✔ Wrap up / disposition…'}</button>${w.wrapup ? '' : '<button data-x="hangup" class="danger">⏹ End engagement</button>'}</span></span>`;
     const dsel = d.querySelector('select[data-dispo]');
@@ -620,6 +621,8 @@ function renderEngagements(wis) {
     }
     d.addEventListener('click', () => { selectedWi = w.id; renderCallPanel(); });
     d.querySelector('.wbody').addEventListener('click', (e) => { e.stopPropagation(); selectedWi = w.id; renderCallPanel(); openWorkitem(w); });
+    const ctl1 = d.querySelector('[data-ct]'); if (ctl1) ctl1.addEventListener('click', (e) => { e.stopPropagation(); openContact(w.contact_id, w.account); });
+    const ctl2 = d.querySelector('[data-ct-add]'); if (ctl2) ctl2.addEventListener('click', (e) => { e.stopPropagation(); addContactDialog({ phone: w.number, account: w.account, name: w.contact, email: w.email }); });
     for (const b of d.querySelectorAll('button[data-act]')) b.addEventListener('click', (e) => { e.stopPropagation(); selectedWi = w.id; callAction(b.dataset.act, null, w); });
     const menu = d.querySelector('.menu');
     d.querySelector('[data-menu]').addEventListener('click', (e) => { e.stopPropagation(); for (const m of document.querySelectorAll('.wi .menu.open')) if (m !== menu) m.classList.remove('open'); menu.classList.toggle('open'); });
@@ -1016,14 +1019,19 @@ $('#dialNum').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.pr
 $('#dialNum').addEventListener('input', syncDialHint);
 $('#dialCall').addEventListener('click', dialNow);
 $('#dialText').addEventListener('click', () => { $('#smsTo').value = normNumber($('#dialNum').value); showTab('text'); $('#smsBody').focus(); });
-async function dialNow() {
-  const raw = $('#dialNum').value.trim();
+// dialNow() dials the keypad number on the chosen campaign; dialNow({number,
+// campaign, account}) is a redial from Recent and reuses that call's campaign.
+async function dialNow(opts) {
+  opts = opts && opts.number ? opts : null;
+  const raw = opts ? opts.number : $('#dialNum').value.trim();
   if (!raw) { const last = (recent.find((r) => r.kind === 'call') || {}).number; if (last) { $('#dialNum').value = last; } else { showToast('Enter a number'); } return; }
   const number = normNumber(raw);
-  const campaign = ap().campaign || (snap && snap.me && snap.me.default_campaign) || '';
+  const account = (opts && opts.account && acctOf(opts.account)) ? opts.account : current;
+  const me0 = teams[account] && teams[account].me;
+  const campaign = (opts && opts.campaign) || ap().campaign || (me0 && me0.default_campaign) || '';
   if (!campaign) { showToast('Pick a campaign first (Phone tab)'); await loadRefs(true); return; }
-  const r = await runAction('dial', { number, campaign, fromOption: prefs.fromOption || 1 }, `Call ${number}`, current);
-  if (r && r.ok) { addRecent({ kind: 'call', direction: 'outbound', number, name: '', workitem: r.json && (r.json.workitemId || r.json.id) }); $('#dialNum').value = ''; }
+  const r = await runAction('dial', { number, campaign, fromOption: prefs.fromOption || 1 }, `Call ${number}${opts && opts.campaign ? ' (same campaign)' : ''}`, account);
+  if (r && r.ok) { addRecent({ kind: 'call', direction: 'outbound', number, name: (opts && opts.name) || '', contactId: (opts && opts.contactId) || null, campaign, account, workitem: r.json && (r.json.workitemId || r.json.id) }); if (!opts) $('#dialNum').value = ''; }
 }
 async function callUser(u) {
   if (!confirm(`Call ${u.name}? Thrio rings your line first, then theirs.`)) return;
@@ -1258,19 +1266,22 @@ async function sendSms() {
   if (!to) { showToast('Enter a number to text'); return; }
   if (!message) { showToast('Type a message'); return; }
   const w = textEngagement();
-  // reply inside an SMS engagement → that workitem's campaign; new text → the personal-inbox campaign
-  const campaign = (w && w.campaign) || ap().smsCampaign || (snap && snap.me && (snap.me.inbox_campaign || snap.me.default_campaign)) || '';
+  // reply inside an SMS engagement → that workitem's campaign; text-back from Recent → that text's campaign; new text → the personal-inbox campaign
+  const back = textBack && textBack.number === to ? textBack : null;
+  const campaign = (w && w.campaign) || (back && back.campaign) || ap().smsCampaign || (snap && snap.me && (snap.me.inbox_campaign || snap.me.default_campaign)) || '';
   if (!campaign) { showToast('Pick a text campaign first'); await loadRefs(true); return; }
-  const r = await runAction('sms', { number: to, message, campaign, fromOption: prefs.smsFromOption || 1 }, `Text ${to}`, (w && w.account) || current);
-  if (r && r.ok) { addRecent({ kind: 'sms', direction: 'outbound', number: to, name: (w && w.contact) || '', text: message }); $('#smsBody').value = ''; updateCount(); }
+  const account = (w && w.account) || (back && back.account && acctOf(back.account) ? back.account : current);
+  const r = await runAction('sms', { number: to, message, campaign, fromOption: prefs.smsFromOption || 1 }, `Text ${to}${back ? ' (same campaign)' : ''}`, account);
+  if (r && r.ok) { addRecent({ kind: 'sms', direction: 'outbound', number: to, name: (w && w.contact) || (back && back.name) || '', contactId: (w && w.contact_id) || (back && back.contactId) || null, campaign, account, text: message }); $('#smsBody').value = ''; updateCount(); textBack = null; }
 }
+let textBack = null;   // { number, campaign, account, name, contactId } set by Recent's 💬
 
 // ====================================================================
 // RECENT TAB
 // ====================================================================
 let recent = [];
 const seenWi = new Set();
-async function loadRecent() { const { recent: r } = await getLocal('recent'); if (Array.isArray(r)) recent = r; }
+async function loadRecent() { const { recent: r } = await getLocal('recent'); if (Array.isArray(r)) recent = r; await loadContactCache(); }
 async function addRecent(e) {
   recent.unshift(Object.assign({ at: Date.now() }, e)); if (recent.length > 200) recent.length = 200;
   await setLocal({ recent }); if (tab === 'recent') renderRecent();
@@ -1281,23 +1292,92 @@ function trackRecentFromWorkitems(me0, account) {
     if (seenWi.has(w.id) || w.consult) continue;
     seenWi.add(w.id);
     if (recent.some((r) => r.workitem === w.id)) continue;
-    addRecent({ kind: w.type === 'voice' ? 'call' : 'sms', direction: w.direction || 'inbound', number: w.number || '', name: w.contact || '', workitem: w.id, channel: w.type, account: account || current });
+    addRecent({ kind: w.type === 'voice' ? 'call' : 'sms', direction: w.direction || 'inbound', number: w.number || '', name: w.contact || '', contactId: w.contact_id || null, campaign: w.campaign || null, workitem: w.id, channel: w.type, account: account || current });
   }
+}
+// ---- CRM contacts for Recent ----
+// contactCache: number digits -> { id, name, account, at } (storage.local), so a
+// number seen once is named everywhere without another lookup.
+let contactCache = {};
+const numKey = (n) => { const d = String(n || '').replace(/\D/g, ''); return d.length === 11 && d.startsWith('1') ? d.slice(1) : d; };
+async function loadContactCache() { const { contactCache: c } = await getLocal('contactCache'); if (c && typeof c === 'object') contactCache = c; }
+function cachedContact(number) { const c = contactCache[numKey(number)]; return c && c.id ? c : null; }
+async function rememberContact(number, c, account) {
+  const k = numKey(number); if (!k) return;
+  contactCache[k] = { id: c.id, name: c.name, account: account || current, at: Date.now() };
+  for (const p of c.phones || []) if (numKey(p) && numKey(p) !== k) contactCache[numKey(p)] = contactCache[k];
+  await setLocal({ contactCache });
+}
+const lookups = new Map();
+// finds the CRM contact for a number on the given account (search by the national digits, as the desktop does)
+async function lookupContact(number, account) {
+  const k = numKey(number); if (!k || k.length < 7) return null;
+  const key = (account || current) + ':' + k;
+  if (lookups.has(key)) return lookups.get(key);
+  const p = (async () => {
+    const list = await chrome.runtime.sendMessage({ type: 'contacts', account: account || current, q: k }).catch(() => []);
+    const hit = (list || []).find((c) => (c.phones || []).some((ph) => numKey(ph) === k)) || null;
+    if (hit) await rememberContact(number, hit, account); else contactCache[k] = { id: null, at: Date.now() };
+    return hit;
+  })();
+  lookups.set(key, p); p.finally(() => setTimeout(() => lookups.delete(key), 60_000));
+  return p;
 }
 function renderRecent() {
   const el = $('#recentList'); el.innerHTML = '';
   if (!recent.length) { el.innerHTML = '<div class="group">Nothing yet</div>'; return; }
-  let lastDay = '';
+  let lastDay = '', pending = 0;
   for (const r of recent) {
     const day = new Date(r.at).toLocaleDateString();
     if (day !== lastDay) { lastDay = day; el.appendChild(sectionHeader(day)); }
     const d = document.createElement('div'); d.className = 'recent';
     const ic = r.kind === 'sms' ? '💬' : (r.direction === 'inbound' ? '📥' : '📤');
-    d.innerHTML = `<span class="ic">${ic}</span><span class="nm"><div>${esc(r.name || r.number || '?')}</div><div>${esc([accounts.length > 1 && r.account ? acctLabel(r.account) : '', r.name && r.number ? r.number : '', r.direction, r.channel && r.channel !== 'voice' ? r.channel : '', r.text ? '“' + r.text.slice(0, 40) + '”' : '', new Date(r.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })].filter(Boolean).join(' · '))}</div></span>${r.number ? `<button data-a="call">📞</button><button data-a="text">💬</button>` : (r.user ? `<button data-a="user">📞</button>` : '')}`;
-    const call = d.querySelector('[data-a=call]'); if (call) call.addEventListener('click', () => { $('#dialNum').value = r.number; showTab('phone'); dialNow(); });
-    const text = d.querySelector('[data-a=text]'); if (text) text.addEventListener('click', () => { $('#smsTo').value = r.number; showTab('text'); });
+    const known = r.contactId ? { id: r.contactId, name: r.name } : cachedContact(r.number);
+    const name = r.name || (known && known.name) || '';
+    const rf = r.account && refsBy[r.account] || refs; const camp = r.campaign && (rf.campaigns || []).find((c) => c.id === r.campaign);
+    d.innerHTML = `<span class="ic">${ic}</span><span class="nm"><div>${esc(name || r.number || '?')}</div><div>${esc([accounts.length > 1 && r.account ? acctLabel(r.account) : '', name && r.number ? r.number : '', r.direction, r.channel && r.channel !== 'voice' ? r.channel : '', camp ? camp.name : '', r.text ? '“' + r.text.slice(0, 40) + '”' : '', new Date(r.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })].filter(Boolean).join(' · '))}</div></span>${r.number ? `<button data-a="contact" class="${known ? 'known' : ''}" title="${known ? 'Open contact ' + esc(known.name) : 'Add to contacts'}">👤</button><button data-a="call" title="${camp ? 'Call back on ' + esc(camp.name) : 'Call back'}">📞</button><button data-a="text" title="Text back">💬</button>` : (r.user ? `<button data-a="user">📞</button>` : '')}`;
+    const call = d.querySelector('[data-a=call]'); if (call) call.addEventListener('click', () => { showTab('phone'); dialNow({ number: r.number, campaign: r.kind === 'call' ? r.campaign : null, account: r.account, name, contactId: (known && known.id) || null }); });
+    const text = d.querySelector('[data-a=text]'); if (text) text.addEventListener('click', () => { $('#smsTo').value = normNumber(r.number); textBack = { number: normNumber(r.number), campaign: r.kind === 'sms' ? r.campaign : null, account: r.account, name, contactId: (known && known.id) || null }; showTab('text'); $('#smsBody').focus(); });
+    const ct = d.querySelector('[data-a=contact]'); if (ct) ct.addEventListener('click', () => { if (known && known.id) openContact(known.id, r.account); else addContactDialog({ phone: r.number, account: r.account, name: r.name }); });
     const usr = d.querySelector('[data-a=user]'); if (usr) usr.addEventListener('click', () => { const u = snap && snap.users.find((x) => x.id === r.user); if (u) callUser(u); });
     el.appendChild(d);
+    // unknown number: ask the CRM once (per account), re-render when something comes back
+    if (!name && r.number && !r.contactId && !(numKey(r.number) in contactCache) && pending < 6) { pending++; lookupContact(r.number, r.account).then((c) => { if (c && tab === 'recent') renderRecent(); }); }
   }
+}
+async function openContact(id, account) {
+  const d = $('#cdlg');
+  $('#cdTitle').textContent = 'Contact'; $('#cdFields').innerHTML = '<span class="k">Loading…</span><span></span>'; $('#cdActions').innerHTML = '';
+  d.showModal();
+  const r = await chrome.runtime.sendMessage({ type: 'contact-get', id, account: account || current }).catch((e) => ({ ok: false, error: String(e) }));
+  if (!r || !r.ok || !r.contact) { $('#cdFields').innerHTML = `<span class="k">Error</span><span>${esc((r && r.error) || 'not found')}</span>`; return; }
+  const c = r.contact; await rememberContact(c.phones[0] || '', c, account);
+  $('#cdTitle').textContent = c.name;
+  const rows = [['Phone', c.phones.join(' · ')], ['Email', c.email], ['Company', c.company], ['Location', [c.city, c.state].filter(Boolean).join(', ')], ['External ID', c.externalId], ['Notes', c.notes != null ? String(c.notes) : ''], ['Contact ID', c.id], ...(accounts.length > 1 ? [['Account', acctLabel(account || current)]] : [])].filter(([, v]) => v);
+  $('#cdFields').innerHTML = rows.map(([k, v]) => `<span class="k">${esc(k)}</span><span>${esc(v)}</span>`).join('');
+  const acts = $('#cdActions'); acts.innerHTML = '';
+  for (const ph of c.phones.slice(0, 3)) {
+    const b1 = document.createElement('button'); b1.type = 'button'; b1.textContent = `📞 ${ph}`; b1.addEventListener('click', () => { d.close(); showTab('phone'); dialNow({ number: ph, account, name: c.name, contactId: c.id }); });
+    const b2 = document.createElement('button'); b2.type = 'button'; b2.textContent = `💬 ${ph}`; b2.addEventListener('click', () => { d.close(); $('#smsTo').value = normNumber(ph); textBack = { number: normNumber(ph), account, name: c.name, contactId: c.id }; showTab('text'); });
+    acts.appendChild(b1); acts.appendChild(b2);
+  }
+  const cp = document.createElement('button'); cp.type = 'button'; cp.textContent = 'Copy ID'; cp.addEventListener('click', () => navigator.clipboard.writeText(c.id).then(() => showToast('Contact ID copied'))); acts.appendChild(cp);
+}
+function addContactDialog({ phone, account, name, email }) {
+  const d = $('#cadlg');
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  $('#caFirst').value = parts[0] || ''; $('#caLast').value = parts.slice(1).join(' '); $('#caPhone').value = normNumber(phone || ''); $('#caEmail').value = email || ''; $('#caCompany').value = '';
+  d.returnValue = ''; d.showModal(); setTimeout(() => $('#caFirst').focus(), 50);
+  d.onclose = async () => {
+    if (d.returnValue !== 'save') return;
+    const fields = { firstName: $('#caFirst').value.trim(), lastName: $('#caLast').value.trim(), phone: normNumber($('#caPhone').value), email: $('#caEmail').value.trim(), company: $('#caCompany').value.trim() };
+    if (!fields.firstName && !fields.lastName && !fields.phone) { showToast('Enter a name or a number'); return; }
+    const r = await chrome.runtime.sendMessage({ type: 'contact-create', fields, account: account || current }).catch((e) => ({ ok: false, error: String(e) }));
+    if (!r || !r.ok) { showToast('Could not add the contact: ' + (r && r.error)); logAction(`Add contact ${fields.phone}`, { ok: false, error: r && r.error }); return; }
+    const c = r.contact; await rememberContact(fields.phone, Object.assign({ phones: [fields.phone] }, c), account);
+    for (const x of recent) if (numKey(x.number) === numKey(fields.phone)) { x.name = c.name; x.contactId = c.id; }
+    await setLocal({ recent });
+    showToast(`Added ${c.name}`); if (tab === 'recent') renderRecent();
+  };
 }
 $('#recentClear').addEventListener('click', async () => { if (confirm('Clear recent?')) { recent = []; await setLocal({ recent: [] }); renderRecent(); } });

@@ -59,7 +59,10 @@ OpenAI-compatible or ElevenLabs voice can be chosen instead.
 text (new texts go out on your personal-inbox campaign), customisable quick
 texts with `{name}`, `{me}` and `{number}` placeholders.
 
-**Recent** — calls and texts seen on any account, with call-back / text-back.
+**Recent** — calls and texts seen on any account, named from the CRM
+(numbers are looked up in your Contact Center's contacts); 👤 opens the
+contact or adds one for an unknown number; 📞 / 💬 call or text back **on the
+same campaign the original call or text used**.
 
 **⚙ Settings** — accounts (enable, edit, remove, choose the current one),
 refresh interval, custom groups, voice provider and Piper voices (download /

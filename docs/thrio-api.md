@@ -55,7 +55,9 @@ below is what the extension needs, in the shapes seen on real tenants.
 | `GET /data/api/types/campaign?rows=500` | campaign pickers (Phone / Text) |
 | `GET /data/api/types/queue?rows=500` | transfer to queue |
 | `GET /data/api/types/disposition?rows=500` | wrap-up (a campaign's own list via `campaign.dispositions`, or `disposition.campaignIds`) |
-| `GET /data/api/types/contact?q=…&rows=30` | contact search on the Phone tab |
+| `GET /data/api/types/contact?q=…&rows=30` | contact search (Phone tab) and Recent's number → name lookup (`q` = national digits, as the desktop searches) |
+| `GET /data/api/types/contact/{{contactId}}` | 👤 open contact (phones, email, company, `notes.count`…) |
+| `POST /data/api/types/contact` `{"name","firstName","lastName","phone","email","company"}` | 👤+ add contact |
 
 All `/data/api/types/*` lists are `{data:[…], total}` with `start`/`rows`
 paging; the client walks `start` until a page adds nothing.

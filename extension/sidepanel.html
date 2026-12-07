@@ -139,6 +139,7 @@
 
   <!-- RECENT TAB -->
   <div class="tab" data-tab="recent" hidden>
+    <div class="presets-head"><span class="muted small">Calls and texts on every account · 👤 opens or adds the CRM contact · redial reuses the call's campaign</span></div>
     <div id="recentList"></div>
     <div class="row"><button type="button" id="recentClear">Clear</button></div>
   </div>
@@ -183,6 +184,28 @@
     <div class="row inline"><button type="button" id="wdCopyId">Copy workitem ID</button><button type="button" id="wdCopyJson">Copy JSON</button></div>
     <details><summary>Raw workitem</summary><pre id="wdRaw" class="out"></pre></details>
     <div class="row"><button value="close" class="primary">Close</button></div>
+  </form>
+</dialog>
+
+<!-- CONTACT (CRM) -->
+<dialog id="cdlg">
+  <form method="dialog">
+    <h2 id="cdTitle"></h2>
+    <div id="cdFields" class="fields"></div>
+    <div id="cdActions" class="row inline"></div>
+    <div class="row"><button value="close" class="primary">Close</button></div>
+  </form>
+</dialog>
+<dialog id="cadlg">
+  <form method="dialog">
+    <h2>Add contact</h2>
+    <p class="muted small">Creates a contact in your Contact Center's CRM (this account).</p>
+    <label>First name <input id="caFirst" type="text" autocomplete="off"></label>
+    <label>Last name <input id="caLast" type="text" autocomplete="off"></label>
+    <label>Phone <input id="caPhone" type="tel" autocomplete="off"></label>
+    <label>Email <input id="caEmail" type="email" autocomplete="off"></label>
+    <label>Company <input id="caCompany" type="text" autocomplete="off"></label>
+    <div class="row"><button value="cancel">Cancel</button><button value="save" class="primary" id="caSave">Add contact</button></div>
   </form>
 </dialog>
 

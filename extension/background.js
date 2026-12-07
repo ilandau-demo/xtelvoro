@@ -134,6 +134,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === 'refs') { withAccount(msg).then((account) => sendOffscreen({ type: 'refs', account })).then(sendResponse).catch(() => sendResponse(null)); return true; }
   if (msg.type === 'contacts') { withAccount(msg).then((account) => sendOffscreen({ type: 'contacts', account, q: msg.q })).then(sendResponse).catch(() => sendResponse([])); return true; }
+  if (msg.type === 'contact-get' || msg.type === 'contact-create') { withAccount(msg).then((account) => sendOffscreen(Object.assign({}, msg, { account }))).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e.message || e) })); return true; }
   if (msg.type === 'me-session') { withAccount(msg).then((account) => sendOffscreen({ type: 'me-session', account })).then(sendResponse).catch(() => sendResponse(null)); return true; }
   if (msg.from === 'voice-tab') { voiceTabEvent(msg, _sender); return; }
   if (msg.type === 'voice-state') { withAccount(msg).then((id) => accountApp(id)).then((app) => sendResponse(voiceState(app))).catch(() => sendResponse(voiceState())); return true; }

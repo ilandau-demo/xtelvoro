@@ -1,4 +1,4 @@
-# XTelvoro — design notes (1.2.2, 2026-12-07)
+# XTelvoro — design notes (1.2.3, 2026-12-07)
 
 Chrome/Edge MV3 extension for Nextiva Contact Center / Thrio. Started as the
 "team presence only" sibling of Telvoro with the XSI engine swapped for Thrio;
@@ -97,6 +97,16 @@ document is not cross-origin isolated). `piperDownload()` waits until
 its storage write. Tests replace `HF_BASE` and the `huggingface.co` cache guard
 in a copy of the bundle so a 557-byte stand-in voice (`tests/fixtures/`) is
 served by the mock.
+
+## Recent and contacts (1.2.3)
+`recent[]` entries carry `campaign`, `account`, `contactId`; `dialNow({number,
+campaign, account, name, contactId})` is the redial path and `textBack` the
+one-shot text-back context consumed by `sendSms()`. `contactCache`
+(storage.local, national digits → `{id, name, account}`) is filled by
+`lookupContact()` (`contacts` search, match on phone digits), `openContact()`
+(`contact-get`) and `addContactDialog()` (`contact-create`). `thrio.js`
+`mapContact()` normalises search/get/create results; `send()` is the JSON
+POST/PATCH helper.
 
 ## Storage
 - `local.accounts` = `[{id, label, enabled, authHost, username, password,

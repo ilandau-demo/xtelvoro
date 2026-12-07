@@ -309,6 +309,56 @@ async function main() {
     await desk.close();
   });
 
+  await test('recent: numbers resolve to CRM contacts, 👤 opens or adds a contact, redial and text-back reuse the call\'s campaign', async () => {
+    // an inbound call with no contact on the workitem, from a number the CRM knows (Sam Prospect), on a specific campaign
+    await ctl('status', { user: 'u-ian', code: -3 });
+    const w1 = await ctl('workitem', { owner: 'u-ian', type: 'voice', from: '+15550002222', campaignId: 'c-sms' });
+    const w2 = await ctl('workitem', { owner: 'u-ian', type: 'sms', from: '+15550004444', campaignId: 'c-inbox-ian', messages: [{ textMsg: 'hi', fromId: '+15550004444', createdAt: Date.now() }] });
+    await waitFor(async () => (await wis()).length === 2, { what: 'two engagements' });
+    await ctl('workitem/' + w1.workitemId, null, 'DELETE'); await ctl('workitem/' + w2.workitemId, null, 'DELETE'); await ctl('status', { user: 'u-ian', code: 0 });
+    await waitFor(async () => !(await wis()).length, { what: 'cleared' });
+    await page.click('.tabs button[data-tab="recent"]');
+    const rows = () => page.$$eval('#recentList .recent', (els) => els.map((e) => ({ name: e.querySelector('.nm div').textContent, sub: e.querySelector('.nm div:last-child').textContent, known: e.querySelector('[data-a="contact"]').classList.contains('known'), call: e.querySelector('[data-a="call"]').title })));
+    // the known number is named after one CRM lookup; the unknown one keeps its number
+    const r = await waitFor(async () => { const r = await rows(); return r.some((x) => x.name === 'Sam Prospect') ? r : null; }, { what: 'CRM name resolved · rows: ' + JSON.stringify(await rows()) });
+    const sam = r.find((x) => x.name === 'Sam Prospect'), unk = r.find((x) => x.name === '+15550004444');
+    expect(sam && sam.known && /SMS campaign/.test(sam.sub) && /\+15550002222/.test(sam.sub), 'named, linked, campaign shown: ' + JSON.stringify(sam));
+    expect(unk && !unk.known, 'unknown number stays a number: ' + JSON.stringify(unk));
+    expect(/Call back on SMS campaign/.test(sam.call), 'redial tooltip names the campaign');
+    // redial → POST /users/api/calls on that call's campaign, not the Phone tab default
+    let n = (await log()).length;
+    await page.click(`#recentList .recent:has(.nm div:text-is("Sam Prospect")) [data-a="call"]`);
+    let l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls' && x.method === 'POST'), { what: 'redial' });
+    expect(l.body.to === '+15550002222' && l.body.campaignId === 'c-sms', 'redial on the original campaign: ' + JSON.stringify(l.body));
+    await clearIan();
+    // 👤 on the known row opens the contact with its phones
+    await page.click('.tabs button[data-tab="recent"]');
+    await page.click(`#recentList .recent:has(.nm div:text-is("Sam Prospect")) [data-a="contact"]`);
+    await waitFor(() => page.$eval('#cdTitle', (e) => e.textContent === 'Sam Prospect'), { what: 'contact dialog' });
+    expect(/\+15550002222/.test(await page.$eval('#cdFields', (e) => e.textContent)), 'contact phone shown');
+    await page.evaluate(() => document.querySelector('#cdlg').close());
+    // 👤 on the unknown row → add contact → POST /data/api/types/contact → row renamed
+    await page.click(`#recentList .recent:has(.nm div:text-is("+15550004444")) [data-a="contact"]`);
+    await waitFor(() => page.$eval('#cadlg', (d) => d.open), { what: 'add dialog' });
+    expect((await page.$eval('#caPhone', (e) => e.value)) === '+15550004444', 'phone prefilled');
+    await page.fill('#caFirst', 'Nora'); await page.fill('#caLast', 'Newcomer');
+    n = (await log()).length;
+    await page.click('#caSave');
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/data/api/types/contact' && x.method === 'POST'), { what: 'contact create' });
+    expect(l.body.firstName === 'Nora' && l.body.lastName === 'Newcomer' && l.body.phone === '+15550004444', 'create body: ' + JSON.stringify(l.body));
+    await waitFor(async () => (await rows()).some((x) => x.name === 'Nora Newcomer' && x.known), { what: 'row renamed after adding' });
+    expect((await ctl('state', null, 'GET')).contacts.some((c) => c.firstName === 'Nora'), 'contact exists in the CRM');
+    // text-back from Recent uses that text's campaign (the personal inbox here)
+    n = (await log()).length;
+    await page.click(`#recentList .recent:has(.nm div:text-is("Nora Newcomer")) [data-a="text"]`);
+    await waitFor(() => page.$eval('#smsTo', (e) => e.value === '+15550004444'), { what: 'text tab prefilled' });
+    await page.fill('#smsBody', 'Hi Nora'); await page.click('#smsSend');
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/sms'), { what: 'text-back' });
+    expect(l.body.campaignId === 'c-inbox-ian' && l.body.to === '+15550004444', 'text-back campaign: ' + JSON.stringify(l.body));
+    await clearIan();
+    await page.click('.tabs button[data-tab="team"]');
+  });
+
   await test('failures are logged and copyable', async () => {
     const r = await send({ type: 'call-action', name: 'hold', ctx: { callId: 'WI-nope', workitem: 'WI-nope', deviceId: 'dev-u-ian' } });
     expect(r && r.ok === false && r.status === 500, 'failed action reports status: ' + JSON.stringify(r));

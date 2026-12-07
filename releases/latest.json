@@ -1,5 +1,5 @@
 {
-  "version": "1.2.2",
-  "zip": "https://raw.githubusercontent.com/ilandau-demo/xtelvoro/main/releases/1.2.2/XTelvoro-Browser-Extension-1.2.2.zip",
-  "notes": "Piper works, NCC disposition like the desktop \u2014 details in CHANGELOG.md"
+  "version": "1.2.3",
+  "zip": "https://raw.githubusercontent.com/ilandau-demo/xtelvoro/main/releases/1.2.3/XTelvoro-Browser-Extension-1.2.3.zip",
+  "notes": "Recent knows your contacts; redial on the same campaign \u2014 details in CHANGELOG.md"
 }

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.3 — 2026-12-07 — Recent knows your contacts; redial on the same campaign
+- **Recent ↔ CRM contacts.** Numbers in Recent are looked up in the Contact
+  Center's CRM (by the national digits, as the desktop searches) and shown by
+  name; a 👤 on each row opens the contact (phones, email, company, location,
+  external ID, note count, with call/text buttons) or, for an unknown number,
+  **adds a contact** (first/last name, phone, email, company →
+  `POST /data/api/types/contact`). Engagement cards get the same 👤 / 👤+.
+  Lookups are cached locally so a number is named everywhere after one hit.
+- **Redial reuses the call's campaign.** Every Recent entry remembers the
+  campaign of the call or text; 📞 dials back on that campaign (the tooltip
+  names it) and 💬 texts back on the original text's campaign, instead of the
+  Phone/Text tab defaults. Calls placed from a contact remember the contact.
+- Tests: 25 scenarios (Recent name resolution, add contact, campaign-true
+  redial and text-back).
+
 ## 1.2.2 — 2026-12-07 — Piper works, NCC disposition like the desktop
 - **Piper voice fixed.** "Speak failed: no available backend found … Failed
   to fetch" came from the bundled Piper library overriding the onnxruntime

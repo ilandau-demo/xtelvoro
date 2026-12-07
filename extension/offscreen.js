@@ -54,6 +54,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       e.client.contactsSearch(msg.q).then(sendResponse).catch(() => sendResponse([]));
       return true;
     }
+    case 'contact-get': {
+      const e = eng(msg);
+      if (!e) { sendResponse({ ok: false, error: 'engine not running for this account' }); return; }
+      e.client.contactGet(msg.id).then((c) => sendResponse({ ok: true, contact: c })).catch((err) => sendResponse({ ok: false, error: String(err.message || err) }));
+      return true;
+    }
+    case 'contact-create': {
+      const e = eng(msg);
+      if (!e) { sendResponse({ ok: false, error: 'engine not running for this account' }); return; }
+      e.client.contactCreate(msg.fields || {}).then((c) => sendResponse({ ok: true, contact: c })).catch((err) => sendResponse({ ok: false, error: String(err.message || err) }));
+      return true;
+    }
     case 'me-session': {
       const e = eng(msg);
       sendResponse(e && e.meSession ? JSON.parse(JSON.stringify(e.meSession, (k, v) => (/token|password|secret|identity/i.test(k) ? '[redacted]' : v))) : null);

@@ -57,6 +57,8 @@ function fixture() {
     latest: { version: '9.9.9', zip: 'XTelvoro-Browser-Extension-9.9.9.zip', notes: 'Test build' },
     wrapup: false,                                                    // true = NCC behaviour: hangup → wrap-up until dispositioned
     summaries: {},                                                    // workitemId -> generated summary (served by the single-workitem record only)
+    contacts: CONTACTS.map((c) => JSON.parse(JSON.stringify(c))),      // CRM contacts (per tenant)
+    ctSeq: 10,
     seq: 1,
   };
 }
@@ -168,15 +170,26 @@ function handle(req, res) {
     if (path === '/data/api/types/user') return json(res, 200, page(Object.values(USERS).map(dirUser), u.searchParams));
     if (path === '/data/api/types/status') return json(res, 200, page(CATALOG, u.searchParams));
     if (path === '/data/api/types/session') return json(res, 200, page(Object.entries(S.sessions).map(([id, code]) => ({ _id: id, userId: id, status: code, statusStartedAt: S.sessionSince[id] || Date.now() - 600000, modifiedAt: Date.now() })), u.searchParams));
+    let m;
     if (path === '/data/api/types/campaign') return json(res, 200, page(CAMPAIGNS, u.searchParams));
     if (path === '/data/api/types/queue') return json(res, 200, page(QUEUES, u.searchParams));
     if (path === '/data/api/types/disposition') return json(res, 200, page(DISPOSITIONS, u.searchParams));
-    if (path === '/data/api/types/contact') { const q = (u.searchParams.get('q') || '*').toLowerCase(); return json(res, 200, page(CONTACTS.filter((c) => q === '*' || (c.firstName + ' ' + c.lastName).toLowerCase().includes(q)), u.searchParams)); }
+    if (path === '/data/api/types/contact' && req.method === 'GET') {
+      const q = (u.searchParams.get('q') || '*').toLowerCase(); const qd = q.replace(/\D/g, '');
+      const phones = (c) => [].concat((c.connections || []).map((x) => x.value), c.phone ? [c.phone] : [], c.mobile ? [c.mobile] : []).map((p) => String(p).replace(/\D/g, ''));
+      return json(res, 200, page(S.contacts.filter((c) => q === '*' || (c.firstName + ' ' + c.lastName).toLowerCase().includes(q) || (qd.length >= 7 && phones(c).some((p) => p.endsWith(qd)))), u.searchParams));
+    }
+    if (path === '/data/api/types/contact' && req.method === 'POST') {       // CRM/Contact › Create
+      if (!j || !(j.firstName || j.lastName || j.name || j.phone)) return json(res, 400, { error: 'name or phone required' });
+      const c = Object.assign({ _id: 'ct-' + (S.ctSeq++), objectType: 'contact', createdAt: Date.now(), modifiedAt: Date.now(), tenantId: 't-demo', name: j.name || [j.firstName, j.lastName].filter(Boolean).join(' ') }, j);
+      if (c.phone) c.phone = String(c.phone).replace(/^\+/, '');            // the real tenant stores digits without "+"
+      S.contacts.push(c); return json(res, 201, c);
+    }
+    if ((m = /^\/data\/api\/types\/contact\/([^/]+)$/.exec(path)) && req.method === 'GET') { const c = S.contacts.find((x) => x._id === m[1]); return c ? json(res, 200, Object.assign({ notes: { count: 2, objects: [] } }, c)) : json(res, 404, { error: 'not found' }); }
     if (path === '/users/api/workitems' && req.method === 'GET') { const mine = S.workitems.filter((w) => w.ownedById === me._id); LOG[LOG.length - 1].returned = mine.map((w) => w.workitemId); return json(res, 200, { total: mine.length, objects: mine, count: mine.length }); }
 
     // ---- call control (shapes from the HAR captures) ----
     const dev = req.headers.deviceid;
-    let m;
     if (req.method === 'GET' && (m = /^\/users\/api\/workitems\/([^/]+)$/.exec(path))) { const w = wi(m[1]); if (!w) return json(res, 404, { error: 'not found' }); return json(res, 200, Object.assign({}, w, { summary: S.summaries[w.workitemId] || null })); }
     if (path === '/users/api/calls/muteme') {
       if (!dev) return json(res, 404, { error: 'no device' });                  // the real tenant answers 404 without deviceid

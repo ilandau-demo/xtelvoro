@@ -164,6 +164,19 @@
       device_id: w.deviceId || null, device_type: w.deviceType || null, tracking_id: w.userActiveCallTrackingId || null,
     };
   }
+  // one shape for a CRM contact wherever it comes from (search, get, create, a workitem's contact)
+  const digits = (v) => String(v || '').replace(/\D/g, '');
+  function mapContact(c) {
+    if (!c || typeof c !== 'object') return null;
+    const phones = [].concat(Array.isArray(c.connections) ? c.connections.map((x) => x && x.value) : [], c.phone ? [c.phone] : [], c.mobile ? [c.mobile] : [], Array.isArray(c.phones) ? c.phones : []).filter(Boolean).map(String);
+    const seen = new Set(); const uniq = phones.filter((p) => { const d = digits(p); if (!d || seen.has(d)) return false; seen.add(d); return true; });
+    return {
+      id: String(c._id || c.id || c.contactId || ''), name: c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || uniq[0] || String(c._id || ''),
+      firstName: c.firstName || '', lastName: c.lastName || '', email: c.email || (Array.isArray(c.emails) && c.emails[0] && c.emails[0].value) || '',
+      phones: uniq, company: c.company || (c.expansions && c.expansions.accountId && c.expansions.accountId.name) || '', city: c.city || '', state: c.state || '', externalId: c.externalId || '',
+      notes: c.notes && typeof c.notes === 'object' ? (c.notes.count ?? (Array.isArray(c.notes.objects) ? c.notes.objects.length : null)) : null, modifiedAt: c.modifiedAt || null,
+    };
+  }
   const now = () => Date.now();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const b64 = (s) => btoa(unescape(encodeURIComponent(s)));
@@ -414,7 +427,25 @@
     async campaigns()    { const { items } = await this.getAll('/data/api/types/campaign', { rows: 500 }); return items.filter((c) => c && !c.deletedAt).map((c) => ({ id: String(c._id), name: nameOf(c), type: c.type || c.campaignType || '', dispositions: idList(c.dispositions ?? c.dispositionIds ?? c.dispositionList ?? (c.settings && (c.settings.dispositions ?? c.settings.dispositionIds)) ?? (c.wrapup && c.wrapup.dispositions)), summary: !!(c.summary ?? c.aiSummary ?? c.callSummary ?? (c.settings && (c.settings.summary ?? c.settings.aiSummary))) })); }
     async queuesList()   { const { items } = await this.getAll('/data/api/types/queue', { rows: 500 }); return items.filter((q) => q && !q.deletedAt).map((q) => ({ id: String(q._id), name: nameOf(q) })); }
     async dispositions() { const { items } = await this.getAll('/data/api/types/disposition', { rows: 500 }); return items.filter((d) => d && !d.deletedAt).map((d) => ({ id: String(d._id), name: nameOf(d), code: d.disposition ?? d.code ?? null, campaigns: idList(d.campaignIds ?? d.campaigns ?? d.campaignId ?? (d.settings && d.settings.campaigns)), media: d.mediaType ?? d.channelType ?? d.media ?? null })); }
-    async contactsSearch(q) { const body = await this.get('/data/api/types/contact', { q: q || '*', rows: 30, start: 0 }); const { items } = unwrapList(body); return items.map((c) => ({ id: String(c._id), name: c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || c._id, email: c.email || (Array.isArray(c.emails) && c.emails[0] && c.emails[0].value) || '', phones: (Array.isArray(c.connections) ? c.connections.map((x) => x.value) : []).concat(c.phone ? [c.phone] : []).filter(Boolean) })); }
+    async contactsSearch(q) { const body = await this.get('/data/api/types/contact', { q: q || '*', rows: 30, start: 0 }); const { items } = unwrapList(body); return items.map(mapContact); }
+    // CRM contact by id, create (documented: CRM/Contact › Retrieve / Create)
+    async contactGet(id) { const c = await this.get('/data/api/types/contact/' + encodeURIComponent(id)); return mapContact(c); }
+    async contactCreate(fields) {
+      const body = {};
+      for (const k of ['name', 'firstName', 'lastName', 'phone', 'mobile', 'email', 'company', 'notes']) if (fields[k]) body[k] = fields[k];
+      if (!body.name) body.name = [body.firstName, body.lastName].filter(Boolean).join(' ') || body.phone || body.email;
+      const r = await this.send('POST', '/data/api/types/contact', body);
+      return mapContact(r && typeof r === 'object' ? (r.object || r.data || r) : Object.assign({ _id: '' }, body));
+    }
+    // JSON request with the session token (POST/PATCH/DELETE on the data store)
+    async send(method, path, body, retry = true) {
+      if (!this.token) await this.login();
+      const r = await fetch(this.location + path, { method, headers: { Authorization: this.token, Accept: 'application/json', 'Content-Type': 'application/json' }, body: body == null ? undefined : JSON.stringify(body), cache: 'no-store' });
+      if ((r.status === 401 || r.status === 403) && retry) { this.token = null; await this.login(); return this.send(method, path, body, false); }
+      const text = await r.text();
+      if (!r.ok) throw new Error(`${r.status} on ${method} ${path}: ${text.slice(0, 200)}`);
+      try { return JSON.parse(text); } catch { return text; }
+    }
 
     // GET against an absolute URL (clientLocation etc.) with the token header.
     async rawGetUrl(url) {
