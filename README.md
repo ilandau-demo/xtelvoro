@@ -63,7 +63,27 @@ remove), **Updates** (*Update now* checks the release source and downloads a
 newer zip), the call-action map, a copyable log of every call-control request
 (and a *Copy failures* button), health/diagnostics.
 
-## Updating
+## Publishing an update — upload one file
+
+1. Open [`releases/`](https://github.com/ilandau-demo/xtelvoro/tree/main/releases)
+   on GitHub → **Add file → Upload files** → drop the new
+   `XTelvoro-Browser-Extension-<version>.zip` → **Commit changes**.
+2. Done. The **Publish update** action (`.github/workflows/publish-update.yml`)
+   runs within a minute: it checks the zip (flat, named XTelvoro, pinned key
+   present), moves it to `releases/<version>/`, rewrites
+   [`releases/latest.json`](releases/latest.json), updates the *Latest* line
+   and builds the key-stripped Web Store package in `webstore/`. Every
+   installed XTelvoro sees the new version at its next check (every 6 hours)
+   or on **⚙ → Updates → Update now**.
+
+The zip is the one `./build.sh <version>` produces (or the one delivered to
+you with a build); its `manifest.json` version is what gets published, so
+bump it for every upload — a zip whose version is already published is
+refused. A heading `## <version> — <date> — <summary>` in `CHANGELOG.md`
+becomes the release note shown in the update banner. If something is wrong
+with the file the action fails and GitHub emails you; nothing is published.
+
+## Updating (what people see)
 
 **⚙ → Updates → Update now.** The source is pre-filled with this repository's
 [`releases/latest.json`](releases/latest.json); the first click asks for
@@ -92,7 +112,8 @@ downloaded from Hugging Face on first use. Full policy:
 | [`docs/`](docs/) | Design notes, the Thrio API calls used, capture procedures, privacy policy |
 | [`webstore/`](webstore/) | Chrome Web Store listing text, steps and the store package (ID stripped) |
 | [`tests/`](tests/) | End-to-end tests: the real extension in Chromium against a mock tenant |
-| [`build.sh`](build.sh) | Builds the release zip, the store zip and `latest.json` |
+| [`build.sh`](build.sh) | Builds the release zip (and locally the store zip + `latest.json`) |
+| [`.github/`](.github/) | *Publish update* action: upload a zip to `releases/`, it does the rest |
 
 ## Development
 

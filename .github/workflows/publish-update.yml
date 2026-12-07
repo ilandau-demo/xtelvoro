@@ -1,0 +1,37 @@
+# Publish update — upload one zip, everything else is done here.
+#
+# Drop a new XTelvoro-Browser-Extension-<version>.zip anywhere under releases/
+# (GitHub → releases/ → "Add file" → "Upload files" → Commit). This workflow
+# then validates it, files it under releases/<version>/, rewrites
+# releases/latest.json (what every installed XTelvoro checks), updates the
+# "Latest" line and builds the key-stripped Web Store package in webstore/.
+name: Publish update
+on:
+  push:
+    branches: [main]
+    paths: ['releases/**/*.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: publish-update
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate the zip, write latest.json, build the store package
+        id: pub
+        run: python3 .github/scripts/publish_release.py
+      - name: Commit what changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A releases webstore
+          if git diff --cached --quiet; then echo "nothing to publish (already current)"; exit 0; fi
+          git commit -m "Publish XTelvoro ${{ steps.pub.outputs.version }}"
+          git push
+      - name: Summary
+        run: |
+          echo "### XTelvoro ${{ steps.pub.outputs.version }} published" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"; cat releases/latest.json >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "Installed copies pick it up on their next check (every 6 h) or ⚙ → Updates → Update now." >> "$GITHUB_STEP_SUMMARY"
