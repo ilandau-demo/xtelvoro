@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.7 — 2026-12-07 — Install now sets up the install folder itself
+- With no install folder set, the update banner's **Install now (choose
+  folder)** opens the folder picker, remembers the folder and installs in one
+  go; *Update now* says why it downloaded a zip instead. The *Install folder*
+  line explains what it is for.
+
 ## 1.2.6 — 2026-12-07 — update check outruns GitHub's CDN
 - `raw.githubusercontent.com` caches `latest.json` for 5 minutes and ignores
   cache-busting, so right after a release *Update now* could say "Up to date".

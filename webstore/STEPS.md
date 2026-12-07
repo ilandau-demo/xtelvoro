@@ -5,7 +5,7 @@ Everything referenced here is in this folder (`webstore/`) of the
 
 | File | Use |
 |---|---|
-| `xtelvoro-extension-1.2.6-webstore.zip` | the package you upload (`build.sh` makes it: same build, `key` stripped) |
+| `xtelvoro-extension-1.2.7-webstore.zip` | the package you upload (`build.sh` makes it: same build, `key` stripped) |
 | `screenshot-1-team-1280x800.png`, `screenshot-2-call-1280x800.png` | listing screenshots |
 | `LISTING.txt` | text to paste into the store forms |
 | `privacy-policy.md` | the privacy policy (published at the URL in step 1) |
@@ -22,7 +22,7 @@ visibility → Public). The URL to give the store is:
 Same account as Telvoro: https://chrome.google.com/webstore/devconsole.
 
 ## 3. Upload and fill in the listing (about 15 minutes)
-1. **+ New item** → upload `xtelvoro-extension-1.2.6-webstore.zip`.
+1. **+ New item** → upload `xtelvoro-extension-1.2.7-webstore.zip`.
 2. **Store listing** tab (copy from `LISTING.txt`): Name, Summary,
    Description; category *Productivity → Communication*; language
    *English (US)*; upload the two screenshots.

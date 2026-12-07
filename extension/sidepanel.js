@@ -875,7 +875,7 @@ function renderUpdate(info) {
   $('#upBanner').hidden = !info.available;
   if (info.available) {
     $('#upTitle').textContent = `XTelvoro ${info.latest} is available`; $('#upNotes').textContent = info.notes || ''; $('#upDownload').disabled = !info.zip;
-    installDir().then((dir) => { $('#upInstall').hidden = !dir; $('#upHow').textContent = dir ? `Install now writes ${info.latest} into ${dir.name} and reloads XTelvoro.` : 'No install folder set: Download zip, then drag it onto the extensions page (Developer mode on) — or set the install folder below for one-click updates.'; });
+    installDir().then((dir) => { $('#upInstall').textContent = dir ? 'Install now' : 'Install now (choose folder)'; $('#upHow').textContent = dir ? `Install now writes ${info.latest} into ${dir.name} and reloads XTelvoro.` : 'Install now asks for the folder XTelvoro is loaded from (Load unpacked), writes the update into it and reloads. Or Download zip and drag it onto the extensions page.'; });
   }
 }
 // Where releases are published (releases/latest.json in the XTelvoro repo). Used
@@ -914,20 +914,24 @@ async function readManifestIn(dir) { try { const f = await (await dir.getFileHan
 async function renderInstallDir() {
   const dir = await installDir(); const el = $('#upFolderState');
   $('#upFolderForget').hidden = !dir;
-  if (!dir) { el.textContent = 'not set — updates are downloaded as a zip'; el.className = 'muted'; return; }
+  if (!dir) { el.textContent = 'not set — Update now downloads a zip; choose the folder XTelvoro is loaded from for one-click updates'; el.className = 'muted'; return; }
   const perm = await dir.queryPermission({ mode: 'readwrite' }).catch(() => 'denied');
   const mf = perm === 'granted' ? await readManifestIn(dir) : null;
   el.textContent = `${dir.name}${mf ? ` · XTelvoro ${mf.version} on disk` : perm !== 'granted' ? ' · access is re-confirmed on Update now' : ' · no manifest.json yet'}`; el.className = '';
 }
-$('#upFolder').addEventListener('click', async () => {
+// asks for the folder Chrome loads XTelvoro from (must be called from a click); returns the handle or null
+async function pickInstallDir() {
+  if (!window.showDirectoryPicker) { showToast('This browser has no folder picker — use Download zip'); return null; }
   let dir;
-  try { dir = await window.showDirectoryPicker({ id: 'xtelvoro-install', mode: 'readwrite' }); } catch (e) { if (e && e.name !== 'AbortError') showToast('Folder picker: ' + e.message); return; }
+  try { dir = await window.showDirectoryPicker({ id: 'xtelvoro-install', mode: 'readwrite' }); } catch (e) { if (e && e.name !== 'AbortError') showToast('Folder picker: ' + e.message); return null; }
   const mf = await readManifestIn(dir);
   let hasFiles = false; for await (const _ of dir.keys()) { hasFiles = true; break; }
-  if (hasFiles && (!mf || mf.name !== 'XTelvoro')) { showToast('That folder does not hold XTelvoro (no XTelvoro manifest.json) — pick the folder you loaded unpacked'); return; }
+  if (hasFiles && (!mf || mf.name !== 'XTelvoro')) { showToast('That folder does not hold XTelvoro (no XTelvoro manifest.json) — pick the folder you loaded unpacked'); return null; }
   await idbSet('extDir', dir); await renderInstallDir();
   showToast(mf ? `Install folder set (${mf.version} on disk)` : 'Install folder set (empty) — load it unpacked on the extensions page');
-});
+  return dir;
+}
+$('#upFolder').addEventListener('click', () => pickInstallDir());
 $('#upFolderForget').addEventListener('click', async () => { await idbSet('extDir', undefined); renderInstallDir(); });
 // zip reader: central directory + DecompressionStream('deflate-raw'); enough for the release zips
 async function unzipEntries(buf) {
@@ -1005,13 +1009,14 @@ $('#upNow').addEventListener('click', async () => {
     if (!info.available) { showToast('Up to date'); return; }
     if (dir && canWrite && info.zip) { await installInPlace(dir, info); return; }
     if (dir && !canWrite) showToast('No write access to the install folder — downloading the zip instead');
+    else if (!dir) showToast(`${info.latest} downloads as a zip — use Install now (banner) to set the install folder for one-click updates`);
     const r = await chrome.runtime.sendMessage({ type: 'download-update' }).catch((e) => ({ ok: false, error: String(e) }));
     showToast(r && r.ok ? 'Downloaded — drop the zip onto the extensions page' : 'Download failed: ' + (r && r.error));
   } finally { $('#upNow').disabled = false; }
 });
 $('#upInstall').addEventListener('click', async () => {
-  const dir = await installDir(); const { updateInfo } = await getLocal('updateInfo');
-  if (!dir) { showToast('Choose the install folder first (below)'); return; }
+  let dir = await installDir(); const { updateInfo } = await getLocal('updateInfo');
+  if (!dir) { dir = await pickInstallDir(); if (!dir) return; }        // first time: pick the folder, then install
   let ok = false; try { ok = (await dir.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch {}
   if (!ok) { showToast('No write access to the install folder'); return; }
   if (updateInfo && updateInfo.available && updateInfo.zip) { $('#upInstall').disabled = true; await installInPlace(dir, updateInfo); $('#upInstall').disabled = false; }

@@ -1,5 +1,5 @@
 {
-  "version": "1.2.6",
-  "zip": "https://raw.githubusercontent.com/ilandau-demo/xtelvoro/main/releases/1.2.6/XTelvoro-Browser-Extension-1.2.6.zip",
-  "notes": "update check outruns GitHub's CDN \u2014 details in CHANGELOG.md"
+  "version": "1.2.7",
+  "zip": "https://raw.githubusercontent.com/ilandau-demo/xtelvoro/main/releases/1.2.7/XTelvoro-Browser-Extension-1.2.7.zip",
+  "notes": "Install now sets up the install folder itself \u2014 details in CHANGELOG.md"
 }
