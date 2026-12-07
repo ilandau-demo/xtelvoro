@@ -287,11 +287,14 @@
       <legend>Updates</legend>
       <p class="small"><span id="upCurrent"></span> <span id="upStatus" class="muted"></span></p>
       <div id="upBanner" class="upbanner" hidden><strong id="upTitle"></strong><div id="upNotes" class="small muted"></div>
-        <div class="row inline"><button type="button" id="upDownload" class="primary">Download update</button></div>
-        <div class="small muted">Chrome can't replace an unpacked extension by itself: after the download, drag the zip onto the extensions page that opens (Developer mode on). The extension ID stays the same, so settings, groups and quick texts are kept.</div>
+        <div class="row inline"><button type="button" id="upInstall" class="primary">Install now</button><button type="button" id="upDownload">Download zip</button></div>
+        <div id="upHow" class="small muted"></div>
       </div>
       <label>Update source <small>(URL of a latest.json: {"version","zip","notes"})</small><input id="updateUrl" type="url" placeholder="https://…/latest.json"></label>
       <div class="row inline"><button type="button" id="upNow" class="primary">Update now</button><button type="button" id="upCheck">Check only</button></div>
+      <p class="small"><strong>Install folder:</strong> <span id="upFolderState" class="muted">not set</span></p>
+      <div class="row inline"><button type="button" id="upFolder">Choose install folder…</button><button type="button" id="upFolderForget" hidden>Forget</button></div>
+      <div class="small muted">One-click updates: unzip XTelvoro into a folder you keep (e.g. <code>C:\XTelvoro</code>), load it with <em>Load unpacked</em> on the extensions page, then choose that folder here. <em>Update now</em> then writes each new version into it and reloads the extension — no download, no drag-and-drop. Settings are kept either way (the extension ID is pinned).</div>
     </fieldset>
     <details id="ccDetails"><summary>Call control (action map)</summary>
       <small class="muted">One entry per action; captured from the agent desktop (docs/call-control.md). Placeholders: {location} {me} {workitem} {callId} {workitemType} {kind} {target} {number} {targetName} {campaign} {disposition} {summaryJson}. Confirmed from the desktop: hold, bridge (resume), muteme (GET on / DELETE off), usertransfer/{target}. Inferred until verified: hangup, userwarmtransfer, userconference and the *_number variants. A 404/405 on POST is retried as PUT. Every request also carries the workitem's deviceid and nextiva-platform: next2, as the desktop does; an entry may add its own "headers": {…}.</small>

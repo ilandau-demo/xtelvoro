@@ -873,37 +873,146 @@ function renderUpdate(info) {
   if (!info) { $('#upStatus').textContent = ''; $('#upBanner').hidden = true; return; }
   $('#upStatus').textContent = info.error ? (info.error === 'No update source set' ? 'No update source set.' : 'Check failed: ' + info.error) : (info.available ? '' : `Up to date (checked ${new Date(info.checked).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}).`);
   $('#upBanner').hidden = !info.available;
-  if (info.available) { $('#upTitle').textContent = `XTelvoro ${info.latest} is available`; $('#upNotes').textContent = info.notes || ''; $('#upDownload').disabled = !info.zip; }
+  if (info.available) {
+    $('#upTitle').textContent = `XTelvoro ${info.latest} is available`; $('#upNotes').textContent = info.notes || ''; $('#upDownload').disabled = !info.zip;
+    installDir().then((dir) => { $('#upInstall').hidden = !dir; $('#upHow').textContent = dir ? `Install now writes ${info.latest} into ${dir.name} and reloads XTelvoro.` : 'No install folder set: Download zip, then drag it onto the extensions page (Developer mode on) — or set the install folder below for one-click updates.'; });
+  }
 }
 // Where releases are published (releases/latest.json in the XTelvoro repo). Used
 // as the suggested source; "Update now" asks for the host the first time.
 const DEFAULT_UPDATE_URL = 'https://raw.githubusercontent.com/ilandau-demo/xtelvoro/main/releases/latest.json';
 async function loadUpdateUI() {
   const { updateUrl = '', updateInfo } = await getLocal(['updateUrl', 'updateInfo']);
-  $('#updateUrl').value = updateUrl || DEFAULT_UPDATE_URL; renderUpdate(updateInfo);
+  $('#updateUrl').value = updateUrl || DEFAULT_UPDATE_URL; renderUpdate(updateInfo); renderInstallDir();
 }
 // "Update now": saves the source (asking for its host the first time), checks it,
 // and downloads the zip straight away when a newer version is published.
 async function saveUpdateSource() {
   const url = $('#updateUrl').value.trim();
   if (url) {
-    let ok = false;
-    try { ok = await chrome.permissions.request({ origins: [new URL(url).origin + '/*'] }); } catch (e) { showToast('Not a valid URL'); return false; }
+    let ok = false, origin;
+    try { origin = new URL(url).origin + '/*'; } catch (e) { showToast('Not a valid URL'); return false; }
+    ok = await chrome.permissions.contains({ origins: [origin] }).catch(() => false);
+    if (!ok) { try { ok = await chrome.permissions.request({ origins: [origin] }); } catch (e) { ok = false; } }
     if (!ok) { showToast('Permission to the update host was declined'); return false; }
   }
   const { updateUrl: prev = '' } = await getLocal('updateUrl');
   if (prev !== url) { await setLocal({ updateUrl: url }); showToast(url ? 'Update source saved' : 'Update source cleared'); }
   return !!url;
 }
+// ---- in-place updates: XTelvoro rewrites the folder Chrome loads it from ----
+// The folder handle (File System Access API) lives in IndexedDB; the click on
+// "Update now" is the user gesture that re-grants write permission when needed.
+const IDB = { name: 'xtelvoro', store: 'handles' };
+function idbOpen() { return new Promise((res, rej) => { const r = indexedDB.open(IDB.name, 1); r.onupgradeneeded = () => r.result.createObjectStore(IDB.store); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function idbGet(k) { const db = await idbOpen(); return new Promise((res, rej) => { const t = db.transaction(IDB.store).objectStore(IDB.store).get(k); t.onsuccess = () => res(t.result); t.onerror = () => rej(t.error); }); }
+async function idbSet(k, v) { const db = await idbOpen(); return new Promise((res, rej) => { const t = db.transaction(IDB.store, 'readwrite').objectStore(IDB.store); const q = v === undefined ? t.delete(k) : t.put(v, k); q.onsuccess = () => res(); q.onerror = () => rej(q.error); }); }
+async function installDir() { try { return (await idbGet('extDir')) || null; } catch { return null; } }
+async function readManifestIn(dir) { try { const f = await (await dir.getFileHandle('manifest.json')).getFile(); return JSON.parse(await f.text()); } catch { return null; } }
+async function renderInstallDir() {
+  const dir = await installDir(); const el = $('#upFolderState');
+  $('#upFolderForget').hidden = !dir;
+  if (!dir) { el.textContent = 'not set — updates are downloaded as a zip'; el.className = 'muted'; return; }
+  const perm = await dir.queryPermission({ mode: 'readwrite' }).catch(() => 'denied');
+  const mf = perm === 'granted' ? await readManifestIn(dir) : null;
+  el.textContent = `${dir.name}${mf ? ` · XTelvoro ${mf.version} on disk` : perm !== 'granted' ? ' · access is re-confirmed on Update now' : ' · no manifest.json yet'}`; el.className = '';
+}
+$('#upFolder').addEventListener('click', async () => {
+  let dir;
+  try { dir = await window.showDirectoryPicker({ id: 'xtelvoro-install', mode: 'readwrite' }); } catch (e) { if (e && e.name !== 'AbortError') showToast('Folder picker: ' + e.message); return; }
+  const mf = await readManifestIn(dir);
+  let hasFiles = false; for await (const _ of dir.keys()) { hasFiles = true; break; }
+  if (hasFiles && (!mf || mf.name !== 'XTelvoro')) { showToast('That folder does not hold XTelvoro (no XTelvoro manifest.json) — pick the folder you loaded unpacked'); return; }
+  await idbSet('extDir', dir); await renderInstallDir();
+  showToast(mf ? `Install folder set (${mf.version} on disk)` : 'Install folder set (empty) — load it unpacked on the extensions page');
+});
+$('#upFolderForget').addEventListener('click', async () => { await idbSet('extDir', undefined); renderInstallDir(); });
+// zip reader: central directory + DecompressionStream('deflate-raw'); enough for the release zips
+async function unzipEntries(buf) {
+  const dv = new DataView(buf), u8 = new Uint8Array(buf), td = new TextDecoder();
+  let eocd = -1; for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 70000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('not a zip file');
+  const count = dv.getUint16(eocd + 10, true); let p = dv.getUint32(eocd + 16, true); const entries = [];
+  for (let i = 0; i < count; i++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('damaged zip');
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), usize = dv.getUint32(p + 24, true), nlen = dv.getUint16(p + 28, true), elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), lho = dv.getUint32(p + 42, true);
+    const name = td.decode(u8.subarray(p + 46, p + 46 + nlen)); p += 46 + nlen + elen + clen;
+    entries.push({ name, dir: name.endsWith('/'), method, csize, usize, lho });
+  }
+  const read = async (e) => {
+    const start = e.lho + 30 + dv.getUint16(e.lho + 26, true) + dv.getUint16(e.lho + 28, true);
+    const slice = buf.slice(start, start + e.csize);
+    if (e.method === 0) return slice;
+    if (e.method !== 8) throw new Error('unsupported zip compression ' + e.method);
+    return new Response(new Blob([slice]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+  };
+  return { entries, read };
+}
+// writes a release zip into a directory handle; manifest.json goes last so a
+// half-written update never carries the new manifest. Returns the manifest.
+async function installZipInto(dir, buf, progress) {
+  const z = await unzipEntries(buf);
+  const files = z.entries.filter((e) => !e.dir && !e.name.startsWith('__MACOSX/') && !e.name.split('/').some((s) => s === '..' || s === ''));
+  const mfEntry = files.find((e) => e.name === 'manifest.json');
+  if (!mfEntry) throw new Error('manifest.json is not at the root of the zip');
+  const manifest = JSON.parse(new TextDecoder().decode(await z.read(mfEntry)));
+  if (manifest.name !== 'XTelvoro') throw new Error('that zip is not XTelvoro');
+  const order = files.filter((e) => e !== mfEntry).concat([mfEntry]);
+  let n = 0;
+  for (const e of order) {
+    const parts = e.name.split('/'); let d = dir;
+    for (const seg of parts.slice(0, -1)) d = await d.getDirectoryHandle(seg, { create: true });
+    const fh = await d.getFileHandle(parts[parts.length - 1], { create: true });
+    const w = await fh.createWritable(); await w.write(await z.read(e)); await w.close();
+    n++; if (progress) progress(n, order.length, e.name);
+  }
+  return manifest;
+}
+async function installInPlace(dir, info) {
+  const st = $('#upStatus');
+  try {
+    st.textContent = `Downloading ${info.latest}…`;
+    const r = await fetch(info.zip, { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status + ' fetching the zip');
+    const buf = await r.arrayBuffer();
+    const mf = await installZipInto(dir, buf, (n, total, name) => { st.textContent = `Installing ${info.latest}: ${n}/${total} ${name.length > 28 ? '…' + name.slice(-26) : name}`; });
+    const back = await readManifestIn(dir);
+    if (!back || back.version !== mf.version) throw new Error('could not read the new manifest back from ' + dir.name);
+    st.textContent = `Installed ${mf.version} in ${dir.name} — reloading XTelvoro…`;
+    logAction(`Update to ${mf.version}`, { ok: true, status: 200 });
+    showToast(`XTelvoro ${mf.version} installed — reloading`);
+    setTimeout(() => chrome.runtime.reload(), 1200);
+    return true;
+  } catch (e) {
+    st.textContent = 'Install failed: ' + (e.message || e);
+    logAction(`Update to ${info.latest}`, { ok: false, error: String(e.message || e) });
+    showToast('Install failed: ' + (e.message || e) + ' — use Download zip instead');
+    return false;
+  }
+}
 $('#upNow').addEventListener('click', async () => {
+  // the click is the gesture for both permissions; ask for the folder first (it may prompt)
+  const dir = await installDir();
+  let canWrite = false;
+  if (dir) { try { canWrite = (await dir.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch { canWrite = false; } }
   if (!await saveUpdateSource()) { renderUpdate(await chrome.runtime.sendMessage({ type: 'check-update' })); return; }
   $('#upStatus').textContent = 'Checking…'; $('#upNow').disabled = true;
-  const r = await chrome.runtime.sendMessage({ type: 'update-now' }).catch((e) => ({ ok: false, error: String(e) }));
-  $('#upNow').disabled = false;
-  renderUpdate(r && r.info);
-  if (!r || !r.ok) showToast('Update failed: ' + (r && r.error));
-  else if (r.upToDate) showToast('Up to date');
-  else showToast('Downloaded — drop the zip onto the extensions page');
+  try {
+    const info = await chrome.runtime.sendMessage({ type: 'check-update' }).catch((e) => ({ error: String(e) }));
+    renderUpdate(info);
+    if (!info || info.error) { showToast('Check failed: ' + (info && info.error)); return; }
+    if (!info.available) { showToast('Up to date'); return; }
+    if (dir && canWrite && info.zip) { await installInPlace(dir, info); return; }
+    if (dir && !canWrite) showToast('No write access to the install folder — downloading the zip instead');
+    const r = await chrome.runtime.sendMessage({ type: 'download-update' }).catch((e) => ({ ok: false, error: String(e) }));
+    showToast(r && r.ok ? 'Downloaded — drop the zip onto the extensions page' : 'Download failed: ' + (r && r.error));
+  } finally { $('#upNow').disabled = false; }
+});
+$('#upInstall').addEventListener('click', async () => {
+  const dir = await installDir(); const { updateInfo } = await getLocal('updateInfo');
+  if (!dir) { showToast('Choose the install folder first (below)'); return; }
+  let ok = false; try { ok = (await dir.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch {}
+  if (!ok) { showToast('No write access to the install folder'); return; }
+  if (updateInfo && updateInfo.available && updateInfo.zip) { $('#upInstall').disabled = true; await installInPlace(dir, updateInfo); $('#upInstall').disabled = false; }
 });
 $('#upCheck').addEventListener('click', async () => {
   if (!await saveUpdateSource()) { renderUpdate(await chrome.runtime.sendMessage({ type: 'check-update' })); return; }

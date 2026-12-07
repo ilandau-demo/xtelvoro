@@ -1,4 +1,4 @@
-# XTelvoro — design notes (1.2.3, 2026-12-07)
+# XTelvoro — design notes (1.2.4, 2026-12-07)
 
 Chrome/Edge MV3 extension for Nextiva Contact Center / Thrio. Started as the
 "team presence only" sibling of Telvoro with the XSI engine swapped for Thrio;
@@ -107,6 +107,19 @@ one-shot text-back context consumed by `sendSms()`. `contactCache`
 (`contact-get`) and `addContactDialog()` (`contact-create`). `thrio.js`
 `mapContact()` normalises search/get/create results; `send()` is the JSON
 POST/PATCH helper.
+
+## In-place updates (1.2.4)
+`sidepanel.js`: the install folder is a `FileSystemDirectoryHandle` in
+IndexedDB (`xtelvoro/handles/extDir`). *Update now* → `dir.requestPermission
+({mode:'readwrite'})` first (the click is the gesture; `saveUpdateSource()`
+only calls `chrome.permissions.request` when the host is not yet granted) →
+`check-update` → `installInPlace(dir, info)`: `fetch(info.zip)` →
+`unzipEntries(buf)` (EOCD + central directory, store/deflate via
+`DecompressionStream('deflate-raw')`) → `installZipInto(dir, buf)` writes
+every file, manifest.json last, refuses zips that are not flat or not named
+XTelvoro → reads the manifest back → `chrome.runtime.reload()`. Fallback
+without a folder / permission: `download-update` as before. Tested with the
+real release zip into an OPFS directory handle.
 
 ## Storage
 - `local.accounts` = `[{id, label, enabled, authHost, username, password,

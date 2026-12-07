@@ -544,6 +544,32 @@ async function main() {
     for (const p of context.pages()) if (p.url().startsWith('chrome://extensions')) await p.close();
   });
 
+  await test('in-place update: the release zip is unpacked into the install folder (OPFS stand-in), manifest last and read back', async () => {
+    const rel = path.join(ROOT, 'releases');
+    const zips = fs.readdirSync(rel, { withFileTypes: true }).filter((d) => d.isDirectory()).flatMap((d) => fs.readdirSync(path.join(rel, d.name)).filter((f) => /^XTelvoro-Browser-Extension-.*\.zip$/.test(f)).map((f) => path.join(rel, d.name, f)));
+    expect(zips.length > 0, 'a built release zip under releases/');
+    const zipPath = zips.sort().pop();
+    await ctl('latest', { zipPath });
+    const r = await page.evaluate(async (url) => {
+      const buf = await (await fetch(url)).arrayBuffer();
+      const root = await navigator.storage.getDirectory(); const dir = await root.getDirectoryHandle('xt-install-test', { create: true });
+      const seen = []; const mf = await installZipInto(dir, buf, (n, t, name) => seen.push(name));
+      const back = JSON.parse(await (await (await dir.getFileHandle('manifest.json')).getFile()).text());
+      const piper = await dir.getDirectoryHandle('piper');
+      const bundle = await (await piper.getFileHandle('piper-bundle.js')).getFile();
+      const ort = await (await (await piper.getDirectoryHandle('ort')).getFileHandle('ort-wasm-simd.wasm')).getFile();
+      const bg = await (await (await dir.getFileHandle('background.js')).getFile()).text();
+      return { v: mf.version, backV: back.version, name: back.name, files: seen.length, last: seen[seen.length - 1], bundle: bundle.size, ort: ort.size, bgOk: bg.includes('XTelvoro'), bytes: buf.byteLength };
+    }, origin + '/updates/XTelvoro-Browser-Extension-9.9.9.zip');
+    expect(r.bytes > 10_000_000, 'real release zip served: ' + r.bytes);
+    expect(r.name === 'XTelvoro' && r.backV === r.v, 'manifest written and read back: ' + JSON.stringify(r));
+    expect(r.last === 'manifest.json' && r.files > 20, 'manifest.json written last of ' + r.files);
+    expect(r.bundle > 300_000 && r.ort > 10_000_000 && r.bgOk, 'binary and text files intact: ' + JSON.stringify(r));
+    // a zip that is not XTelvoro, or not flat, is refused before anything is written
+    const bad = await page.evaluate(async () => { const root = await navigator.storage.getDirectory(); const dir = await root.getDirectoryHandle('xt-bad', { create: true }); try { await installZipInto(dir, new Uint8Array([80, 75, 5, 6, ...new Array(18).fill(0)]).buffer); return 'accepted'; } catch (e) { return e.message; } });
+    expect(/manifest\.json/.test(bad), 'empty zip refused: ' + bad);
+  });
+
   await test('options page loads with the status rules and the statuses seen on the tenant', async () => {
     const op = await context.newPage();
     await op.goto(`chrome-extension://${extId}/options.html`);

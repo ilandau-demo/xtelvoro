@@ -92,7 +92,14 @@ with the file the action fails and GitHub emails you; nothing is published.
 
 ## Updating (what people see)
 
-**⚙ → Updates → Update now.** The source is pre-filled with this repository's
+**One click:** unzip XTelvoro into a folder you keep (say `C:\XTelvoro`), load
+it with *Load unpacked* on `chrome://extensions`, then in **⚙ → Updates →
+Choose install folder…** pick that folder once. From then on **Update now**
+writes each new version into the folder and reloads the extension — no
+download, no drag-and-drop. (Chrome asks once per browser session to confirm
+write access to the folder.)
+
+**Without an install folder: ⚙ → Updates → Update now.** The source is pre-filled with this repository's
 [`releases/latest.json`](releases/latest.json); the first click asks for
 permission to that host. When a newer version exists the zip is downloaded and
 `chrome://extensions` opens: drag the zip onto it. The extension ID is pinned,

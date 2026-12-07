@@ -148,7 +148,11 @@ function handle(req, res) {
     }
     if (path === '/desktop-ncc') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(DESKTOP_NCC_HTML); }
     if (path === '/updates/latest.json') { LOG.push({ method: req.method, path }); return json(res, 200, S.latest); }
-    if (path.startsWith('/updates/') && path.endsWith('.zip')) { LOG.push({ method: req.method, path }); res.writeHead(200, { 'Content-Type': 'application/zip' }); return res.end(Buffer.from('PK\u0005\u0006' + '\0'.repeat(18), 'binary')); }
+    if (path.startsWith('/updates/') && path.endsWith('.zip')) {
+      LOG.push({ method: req.method, path });
+      if (S.latest.zipPath && fs.existsSync(S.latest.zipPath)) { const b = fs.readFileSync(S.latest.zipPath); res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': b.length, 'Access-Control-Allow-Origin': '*' }); return res.end(b); }
+      res.writeHead(200, { 'Content-Type': 'application/zip' }); return res.end(Buffer.from('PK\u0005\u0006' + '\0'.repeat(18), 'binary'));
+    }
     if (path === '/v1/audio/speech') { LOG.push({ method: req.method, path, body: j, auth: req.headers.authorization || '' }); res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(tinyWav(0.4)); }
 
     // ---- auth ----

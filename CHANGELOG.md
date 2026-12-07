@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.4 — 2026-12-07 — one-click updates in place
+- **Update now updates the extension itself.** Choose the folder you loaded
+  XTelvoro from (⚙ → Updates → *Choose install folder…*, once). From then on
+  *Update now* downloads the release, writes it into that folder (manifest
+  last, so a half-written update never has the new manifest) and reloads the
+  extension — no zip download, no drag-and-drop, settings kept. Chrome asks
+  once per session to confirm write access to the folder. Without an install
+  folder the old flow (Download zip → drag onto the extensions page) remains,
+  and the update banner offers *Install now* / *Download zip* accordingly.
+- Zip reading happens in the extension (central directory +
+  `DecompressionStream`), nothing new is loaded from anywhere.
+- Tests: 26 scenarios (installer verified against the real release zip into
+  an OPFS stand-in folder).
+
 ## 1.2.3 — 2026-12-07 — Recent knows your contacts; redial on the same campaign
 - **Recent ↔ CRM contacts.** Numbers in Recent are looked up in the Contact
   Center's CRM (by the national digits, as the desktop searches) and shown by
