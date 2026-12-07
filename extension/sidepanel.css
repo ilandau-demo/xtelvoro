@@ -210,6 +210,12 @@ body.oncall .person .callbtn, body.oncall .person .ic small { display: none; }
 
 .recent button[data-a="contact"].known { color: var(--accent); }
 .wi .wbody .who .ct { font-size: 11px; color: var(--accent); margin-left: 4px; cursor: pointer; }
+/* type-ahead under the dialer / To field: teammates and CRM contacts */
+.hits { border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 6px; max-height: 220px; overflow: auto; background: var(--bg); }
+.hits .contact { padding: 5px 8px; border-radius: 0; }
+.hits .contact .nm > div:first-child { cursor: pointer; }
+.hits .contact .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.hits .hits-head { font-size: 11px; color: var(--muted); padding: 4px 8px 0; }
 /* wrap-up cards (NCC): disposition picker in the actions area */
 .wi.wrapup { border-style: dashed; }
 .wi .wacts select[data-dispo] { max-width: 150px; font-size: 11px; padding: 2px 4px; margin: 0; }

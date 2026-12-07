@@ -374,6 +374,46 @@ async function main() {
     await page.click('.tabs button[data-tab="team"]');
   });
 
+  await test('dialer type-ahead: extension, name or number finds teammates and CRM contacts; call or text from the list; same in the Text "To" field', async () => {
+    await page.click('.tabs button[data-tab="phone"]');
+    const hits = (which) => page.$$eval(`#${which}Hits .contact`, (els) => els.map((e) => ({ name: e.querySelector('.nm div').textContent, sub: e.querySelector('.nm div:last-child').textContent, acts: [...e.querySelectorAll('button')].map((b) => b.dataset.a) })));
+    // extension digits → teammates whose extension starts with them (Ian himself hidden)
+    await page.fill('#dialNum', '100');
+    let h = await waitFor(async () => { const h = await hits('dial'); return h.length >= 3 ? h : null; }, { what: 'teammates by extension' });
+    expect(h.every((x) => /ext 100\d/.test(x.sub)) && !h.some((x) => x.name === 'Ian Landau') && h.some((x) => x.name === 'Bob Baker'), 'extension matches: ' + JSON.stringify(h));
+    // a name → the teammate, then CRM contacts
+    await page.fill('#dialNum', 'Pat');
+    h = await waitFor(async () => { const h = await hits('dial'); return h.some((x) => x.name === 'Pat Customer') ? h : null; }, { what: 'CRM contact by name' });
+    expect(h.find((x) => x.name === 'Pat Customer').sub.includes('+15550001111') && h.find((x) => x.name === 'Pat Customer').acts.includes('text'), 'contact row with number and text button');
+    // 📞 on a contact dials it (campaign default), remembers the contact on Recent
+    let n = (await log()).length;
+    await page.click(`#dialHits .contact:has(.nm div:text-is("Pat Customer")) [data-a="primary"]`);
+    let l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls' && x.method === 'POST'), { what: 'call from the list' });
+    expect(l.body.to === '+15550001111' && l.body.campaignId === 'c-out', 'dialed the contact: ' + JSON.stringify(l.body));
+    expect((await page.$eval('#dialNum', (e) => e.value)) === '' && await page.$eval('#dialHits', (e) => e.hidden), 'dialer cleared, list closed');
+    await clearIan();
+    await page.click('.tabs button[data-tab="phone"]');
+    // 📞 on a teammate uses the user-call API
+    await page.fill('#dialNum', 'Bob');
+    await waitFor(async () => (await hits('dial')).some((x) => x.name === 'Bob Baker'), { what: 'teammate by name' });
+    n = (await log()).length;
+    await page.click(`#dialHits .contact:has(.nm div:text-is("Bob Baker")) [data-a="primary"]`);
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/users/u-bob/calls'), { what: 'call teammate' });
+    expect(l.method === 'POST', 'teammate called through users/{id}/calls');
+    await clearIan();
+    // Text tab: the To field finds contacts (and teammates with a mobile), 💬 fills the number
+    await page.click('.tabs button[data-tab="text"]');
+    await page.fill('#smsTo', 'Sam');
+    h = await waitFor(async () => { const h = await hits('sms'); return h.some((x) => x.name === 'Sam Prospect') ? h : null; }, { what: 'To-field contact hit' });
+    await page.click(`#smsHits .contact:has(.nm div:text-is("Sam Prospect")) [data-a="primary"]`);
+    expect((await page.$eval('#smsTo', (e) => e.value)) === '+15550002222', 'To filled from the contact');
+    await page.fill('#smsTo', 'Bob');
+    h = await waitFor(async () => { const h = await hits('sms'); return h.some((x) => x.name === 'Bob Baker') ? h : null; }, { what: 'teammate with a mobile in text mode' });
+    expect(h.some((x) => x.name === 'Bob Baker' && /\+15550101002/.test(x.sub)) && !h.some((x) => x.name === 'Carol Chen'), 'only textable teammates listed: ' + JSON.stringify(h));
+    await page.fill('#smsTo', '');
+    await page.click('.tabs button[data-tab="team"]');
+  });
+
   await test('failures are logged and copyable', async () => {
     const r = await send({ type: 'call-action', name: 'hold', ctx: { callId: 'WI-nope', workitem: 'WI-nope', deviceId: 'dev-u-ian' } });
     expect(r && r.ok === false && r.status === 500, 'failed action reports status: ' + JSON.stringify(r));

@@ -46,7 +46,9 @@ details, including the workitem ID. On NCC a finished call stays as a
 **Wrap-up** card: pick one of the campaign's dispositions and **Dispose** —
 the button waits until the call-summary service has finished.
 
-**Phone** — dialer with campaign and caller-ID pickers; the keypad sends
+**Phone** — dialer that searches as you type: an extension, number or name
+lists matching teammates (with live status) and CRM contacts, each with 📞 /
+💬; campaign and caller-ID pickers; the keypad sends
 touch tones while a voice engagement is selected. **Say into the call**: type a
 phrase (or tap one of your preset phrases) and the caller hears it spoken —
 Contacts: search the CRM, 👤 open a contact, **＋ Add** a new one (prefilled

@@ -1123,7 +1123,7 @@ for (const b of document.querySelectorAll('.pad button')) b.addEventListener('cl
     toneTimer = setTimeout(flushTones, 350);
     return;
   }
-  $('#dialNum').value += d; $('#dialNum').focus();
+  $('#dialNum').value += d; $('#dialNum').focus(); $('#dialNum').dispatchEvent(new Event('input'));
 });
 async function flushTones() {
   const w = selectedEngagement(); const digits = toneBuf; toneBuf = '';
@@ -1131,8 +1131,79 @@ async function flushTones() {
   await runAction('dtmf', { callId: w.call_id || w.id, workitem: w.id, digits, deviceId: w.device_id || '' }, `Tones ${digits}`, w.account);
 }
 $('#dialDel').addEventListener('click', () => { const i = $('#dialNum'); i.value = i.value.slice(0, -1); i.focus(); });
-$('#dialNum').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); dialNow(); } });
+$('#dialNum').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!/\d{3,}/.test($('#dialNum').value) && firstHit('dial')) { firstHit('dial').click(); return; } dialNow(); } });
 $('#dialNum').addEventListener('input', syncDialHint);
+
+// ---- type-ahead: teammates (name / extension / number) and CRM contacts under the dialer and the Text "To" field ----
+const hitState = { dial: { seq: 0 }, sms: { seq: 0 } };
+const firstHit = (which) => document.querySelector(`#${which}Hits .contact [data-a="primary"]`);
+const looksLikeNumber = (q) => /^[+\d][\d\s().-]*$/.test(q);
+function teammateHits(q, mode) {
+  if (!snap) return [];
+  const ql = q.toLowerCase(), qd = q.replace(/\D/g, '');
+  const out = [];
+  for (const u of snap.users) {
+    if (isMe(u)) continue;
+    const ext = String(u.extension || ''), ph = String(u.phone || '');
+    const byName = !looksLikeNumber(q) && (u.name.toLowerCase().includes(ql) || (u.username || '').toLowerCase().includes(ql));
+    const byExt = qd.length >= 2 && ext.replace(/\D/g, '').startsWith(qd);
+    const byPhone = qd.length >= 4 && ph.replace(/\D/g, '').includes(qd);
+    if (!(byName || byExt || byPhone)) continue;
+    const num = ph && ph.replace(/\D/g, '').length >= 7 ? ph : '';
+    if (mode === 'text' && !num) continue;          // an extension cannot be texted
+    out.push({ kind: 'user', u, name: u.name, sub: [ext ? 'ext ' + ext : '', num, u.department].filter(Boolean).join(' · '), number: num });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+async function contactHits(q, which) {
+  if (q.length < 3) return [];
+  const list = await chrome.runtime.sendMessage({ type: 'contacts', account: current, q: looksLikeNumber(q) ? q.replace(/\D/g, '') : q }).catch(() => []);
+  return (list || []).slice(0, 6).map((c) => ({ kind: 'contact', c, name: c.name, sub: [c.phones[0], c.company, c.email].filter(Boolean).join(' · '), number: c.phones[0] || '' }));
+}
+let hitTimer = null;
+function attachHits(input, which, mode) {
+  const box = $(`#${which}Hits`);
+  const run = async () => {
+    const q = input.value.trim(); const seq = ++hitState[which].seq;
+    if (q.length < 2) { box.hidden = true; box.innerHTML = ''; return; }
+    const people = teammateHits(q, mode);
+    render(people, null);
+    const contacts = await contactHits(q, which);
+    if (seq !== hitState[which].seq) return;        // superseded by newer typing
+    render(people, contacts.filter((h) => mode !== 'text' || h.number));
+  };
+  const render = (people, contacts) => {
+    box.innerHTML = '';
+    const rows = [...people, ...(contacts || [])];
+    if (!rows.length && contacts !== null) { box.hidden = true; return; }
+    if (!rows.length) { box.hidden = false; box.innerHTML = '<div class="hits-head">Searching contacts…</div>'; return; }
+    for (const h of rows) {
+      const d = document.createElement('div'); d.className = 'contact';
+      const st = h.kind === 'user' ? `<span class="dot ${esc(h.u.status)}" title="${esc(h.u.status)}"></span>` : '<span class="ic">👤</span>';
+      const primary = mode === 'text' ? '💬' : '📞';
+      d.innerHTML = `${st}<span class="nm"><div>${esc(h.name)}</div><div>${esc(h.sub || (h.kind === 'user' ? 'teammate' : 'contact'))}</div></span><button type="button" data-a="primary" title="${mode === 'text' ? 'Text' : 'Call'}">${primary}</button>${mode !== 'text' && h.number ? `<button type="button" data-a="text" title="Text">💬</button>` : ''}`;
+      const number = h.number;
+      const pick = () => { input.value = number || (h.kind === 'user' ? (h.u.extension || '') : ''); box.hidden = true; if (which === 'dial') syncDialHint(); };
+      d.querySelector('.nm > div:first-child').addEventListener('click', pick);
+      d.querySelector('[data-a="primary"]').addEventListener('click', () => {
+        box.hidden = true;
+        if (mode === 'text') { $('#smsTo').value = normNumber(number); textBack = { number: normNumber(number), account: current, name: h.name, contactId: h.kind === 'contact' ? h.c.id : null }; $('#smsBody').focus(); return; }
+        if (h.kind === 'user') { input.value = ''; callUser(h.u); }
+        else { input.value = ''; dialNow({ number, account: current, name: h.name, contactId: h.c.id }); }
+      });
+      const t = d.querySelector('[data-a="text"]'); if (t) t.addEventListener('click', () => { box.hidden = true; $('#smsTo').value = normNumber(number); textBack = { number: normNumber(number), account: current, name: h.name, contactId: h.kind === 'contact' ? h.c.id : null }; showTab('text'); $('#smsBody').focus(); });
+      box.appendChild(d);
+    }
+    box.hidden = false;
+  };
+  input.addEventListener('input', () => { clearTimeout(hitTimer); hitTimer = setTimeout(run, 180); });
+  input.addEventListener('focus', () => { if (box.innerHTML && input.value.trim().length >= 2) box.hidden = false; });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') box.hidden = true; });
+}
+attachHits($('#dialNum'), 'dial', 'call');
+attachHits($('#smsTo'), 'sms', 'text');
+$('#smsTo').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !/\d{3,}/.test($('#smsTo').value) && firstHit('sms')) { e.preventDefault(); firstHit('sms').click(); } });
 $('#dialCall').addEventListener('click', dialNow);
 $('#dialText').addEventListener('click', () => { $('#smsTo').value = normNumber($('#dialNum').value); showTab('text'); $('#smsBody').focus(); });
 // dialNow() dials the keypad number on the chosen campaign; dialNow({number,

@@ -94,7 +94,8 @@
   <!-- PHONE TAB -->
   <div class="tab" data-tab="phone" hidden>
     <div class="dialer">
-      <input id="dialNum" type="tel" placeholder="Number or extension" autocomplete="off">
+      <input id="dialNum" type="text" inputmode="tel" placeholder="Number, extension or name" autocomplete="off">
+      <div id="dialHits" class="hits" hidden></div>
       <div class="pad">
         <button data-d="1">1<small>&nbsp;</small></button><button data-d="2">2<small>ABC</small></button><button data-d="3">3<small>DEF</small></button>
         <button data-d="4">4<small>GHI</small></button><button data-d="5">5<small>JKL</small></button><button data-d="6">6<small>MNO</small></button>
@@ -129,7 +130,8 @@
     <div id="thread" class="thread"></div>
     <div class="compose">
       <div class="controls"><select id="smsCampaignSel" title="Campaign used for texts (normally your personal inbox)"><option value="">Text campaign…</option></select><select id="smsFromSel" title="Sender number"><option value="1">Campaign DID</option><option value="2">User DID</option><option value="3">State DID</option><option value="4">Private DID</option></select></div>
-      <input id="smsTo" type="tel" placeholder="To (number)" autocomplete="off">
+      <input id="smsTo" type="text" inputmode="tel" placeholder="To (number or name)" autocomplete="off">
+      <div id="smsHits" class="hits" hidden></div>
       <textarea id="smsBody" rows="3" placeholder="Message…"></textarea>
       <div class="row inline"><span class="muted small" id="smsCount">0</span><span class="sp"></span><button type="button" id="smsSend" class="primary">Send</button></div>
       <div class="presets-head"><span class="muted small">Quick texts</span><label class="small"><input type="checkbox" id="presetSend"> send on tap</label><button type="button" id="presetEdit" class="link">Edit</button></div>

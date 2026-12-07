@@ -20,7 +20,7 @@ const { URL } = require('url');
 
 const USERS = {
   ian:   { _id: 'u-ian',   username: 'ian@demo.test',   password: 'pw-ian', firstName: 'Ian',   lastName: 'Landau', department: 'Sales',   extension: '1001', title: 'SE' },
-  bob:   { _id: 'u-bob',   username: 'bob@demo.test',   password: 'pw-bob', firstName: 'Bob',   lastName: 'Baker',  department: 'Support', extension: '1002' },
+  bob:   { _id: 'u-bob',   username: 'bob@demo.test',   password: 'pw-bob', firstName: 'Bob',   lastName: 'Baker',  department: 'Support', extension: '1002', mobile: '+15550101002' },
   carol: { _id: 'u-carol', username: 'carol@demo.test', password: 'pw-carol', firstName: 'Carol', lastName: 'Chen', department: 'Sales', extension: '1003' },
   dave:  { _id: 'u-dave',  username: 'dave@demo.test',  password: 'pw-dave', firstName: 'Dave',  lastName: 'Diaz',   department: 'Support', extension: '1004' },
   erin:  { _id: 'u-erin',  username: 'erin@demo.test',  password: 'pw-erin', firstName: 'Erin',  lastName: 'Evans',  department: 'Billing', extension: '1005' },

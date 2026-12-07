@@ -611,6 +611,7 @@
           username: uname,
           department: pick(u, DEPT_FIELDS) || '',
           extension: pick(u, EXT_FIELDS) || '',
+          phone: String(pick(u, ['mobile', 'mobilePhone', 'cellPhone', 'telephony.address', 'phoneNumber', 'phone', 'did']) || ''),
           title: u.title || u.jobTitle || '',
           raw: u,
         });
@@ -817,7 +818,7 @@
     snapshot() {
       const stale = this.isStale() || !this.connected;
       const users = [...this.people.values()].map((p) => ({
-        id: p.id, name: p.name, username: p.username, department: p.department, extension: p.extension, title: p.title,
+        id: p.id, name: p.name, username: p.username, department: p.department, extension: p.extension, phone: p.phone || '', title: p.title,
         status: p.status || 'unknown', raw_status: p.raw_status ?? null, monitor: p.monitor || 'ok',
         stale: stale || !!p.stale, last_update: p.last_update || null, voice_state: p.voice_state || null, status_code: p.status_code ?? null, working_on: p.working_on || null, workitem: p.workitem || null, workitems: p.workitems || [], session_row: redact(p.session_row),
       })).sort((a, b) => a.name.localeCompare(b.name));

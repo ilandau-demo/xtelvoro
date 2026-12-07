@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.8 — 2026-12-07 — dial or text by name, extension or number
+- **Type-ahead in the dialer and in the Text "To" field.** As you type an
+  extension, a number or a name, matching **teammates** (name, extension,
+  mobile, with their live status dot) and **CRM contacts** (name, phone,
+  company) appear underneath. 📞 calls straight from the list — a teammate
+  through the user-call API, a contact on your campaign — and 💬 starts a text
+  (contacts, and teammates who have a mobile; extensions can't be texted).
+  Tapping a name just fills the field. Enter on a name picks the first match;
+  Esc closes the list. Keypad presses search too.
+- Teammate records now carry a phone/mobile when the directory has one.
+
 ## 1.2.7 — 2026-12-07 — Install now sets up the install folder itself
 - With no install folder set, the update banner's **Install now (choose
   folder)** opens the folder picker, remembers the folder and installs in one
