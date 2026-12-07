@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.5 — 2026-12-07 — add contacts from the Phone tab
+- Phone tab → **Contacts** (now open by default) has **＋ Add**: a new CRM
+  contact, prefilled with the number in the dialer (or the search text). Search
+  results get 👤 to open the contact; calling or texting from a result keeps
+  the contact on the Recent entry. (👤 on Recent rows and 👤+ on engagement
+  cards remain the other two ways in.)
+
 ## 1.2.4 — 2026-12-07 — one-click updates in place
 - **Update now updates the extension itself.** Choose the folder you loaded
   XTelvoro from (⚙ → Updates → *Choose install folder…*, once). From then on

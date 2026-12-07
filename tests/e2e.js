@@ -356,6 +356,21 @@ async function main() {
     l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/sms'), { what: 'text-back' });
     expect(l.body.campaignId === 'c-inbox-ian' && l.body.to === '+15550004444', 'text-back campaign: ' + JSON.stringify(l.body));
     await clearIan();
+    // Phone tab: ＋ Add opens the same dialog prefilled from the dialer; search results open the contact
+    await page.click('.tabs button[data-tab="phone"]');
+    await page.fill('#dialNum', '5550007000');
+    await page.click('#contactAdd');
+    await waitFor(() => page.$eval('#cadlg', (d) => d.open), { what: 'add dialog from Phone tab' });
+    expect((await page.$eval('#caPhone', (e) => e.value)) === '+15550007000', 'dialer number prefilled');
+    await page.fill('#caFirst', 'Phil'); await page.fill('#caLast', 'Phone');
+    n = (await log()).length;
+    await page.click('#caSave');
+    await waitFor(async () => find(await logSince(n), (x) => x.path === '/data/api/types/contact' && x.method === 'POST' && x.body.firstName === 'Phil'), { what: 'contact created from Phone tab' });
+    await waitFor(() => page.$$eval('#contactList .contact', (els) => els.some((e) => /Phil Phone/.test(e.textContent))), { what: 'new contact listed in the search results' });
+    await page.click('#contactList .contact [data-a="open"]');
+    await waitFor(() => page.$eval('#cdTitle', (e) => e.textContent === 'Phil Phone'), { what: 'contact opened from the search list' });
+    await page.evaluate(() => document.querySelector('#cdlg').close());
+    await page.fill('#dialNum', '');
     await page.click('.tabs button[data-tab="team"]');
   });
 

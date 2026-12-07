@@ -49,7 +49,8 @@ the button waits until the call-summary service has finished.
 **Phone** — dialer with campaign and caller-ID pickers; the keypad sends
 touch tones while a voice engagement is selected. **Say into the call**: type a
 phrase (or tap one of your preset phrases) and the caller hears it spoken —
-XTelvoro mixes the speech into the microphone of your agent desktop tab — the
+Contacts: search the CRM, 👤 open a contact, **＋ Add** a new one (prefilled
+from the dialer). XTelvoro mixes the speech into the microphone of your agent desktop tab — the
 NEXT app (next.nextiva.io) or the NCC app (nextiva.thrio.io), whichever the
 account logs in to.
 The default voice is **Piper**, free and running inside the browser; an

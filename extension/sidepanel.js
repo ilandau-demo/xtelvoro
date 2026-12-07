@@ -1173,14 +1173,23 @@ async function searchContacts() {
   if (!list || !list.length) { el.innerHTML = '<div class="muted small">No contacts</div>'; return; }
   for (const c of list) {
     const d = document.createElement('div'); d.className = 'contact';
-    d.innerHTML = `<span class="nm"><div>${esc(c.name)}</div><div>${esc([c.phones[0], c.email].filter(Boolean).join(' · '))}</div></span>${c.phones[0] ? `<button data-a="call">📞</button><button data-a="text">💬</button>` : ''}`;
+    d.innerHTML = `<span class="nm"><div>${esc(c.name)}</div><div>${esc([c.phones[0], c.email, c.company].filter(Boolean).join(' · '))}</div></span><button data-a="open" title="Open contact">👤</button>${c.phones[0] ? `<button data-a="call">📞</button><button data-a="text">💬</button>` : ''}`;
     const num = c.phones[0] || '';
-    d.querySelector('[data-a=call]') && d.querySelector('[data-a=call]').addEventListener('click', () => { $('#dialNum').value = num; dialNow(); });
-    d.querySelector('[data-a=text]') && d.querySelector('[data-a=text]').addEventListener('click', () => { $('#smsTo').value = normNumber(num); showTab('text'); });
+    if (num) rememberContact(num, c, current);
+    d.querySelector('[data-a=open]').addEventListener('click', () => openContact(c.id, current));
+    d.querySelector('[data-a=call]') && d.querySelector('[data-a=call]').addEventListener('click', () => { dialNow({ number: num, account: current, name: c.name, contactId: c.id }); });
+    d.querySelector('[data-a=text]') && d.querySelector('[data-a=text]').addEventListener('click', () => { $('#smsTo').value = normNumber(num); textBack = { number: normNumber(num), account: current, name: c.name, contactId: c.id }; showTab('text'); });
     el.appendChild(d);
   }
 }
 $('#contactGo').addEventListener('click', searchContacts);
+// "＋ Add" on the Phone tab: a new CRM contact, prefilled from the dialer / search box
+$('#contactAdd').addEventListener('click', () => {
+  const q = $('#contactQ').value.trim(); const dialed = $('#dialNum').value.trim();
+  const phone = /^[+\d][\d\s().-]{5,}$/.test(dialed) ? dialed : (/^[+\d][\d\s().-]{5,}$/.test(q) ? q : '');
+  addContactDialog({ phone, account: current, name: phone ? '' : q, email: /@/.test(q) ? q : '' });
+});
+
 $('#contactQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); searchContacts(); } });
 
 // ====================================================================
@@ -1487,6 +1496,7 @@ function addContactDialog({ phone, account, name, email }) {
     for (const x of recent) if (numKey(x.number) === numKey(fields.phone)) { x.name = c.name; x.contactId = c.id; }
     await setLocal({ recent });
     showToast(`Added ${c.name}`); if (tab === 'recent') renderRecent();
+    if (tab === 'phone') { $('#contactQ').value = c.name; searchContacts(); }
   };
 }
 $('#recentClear').addEventListener('click', async () => { if (confirm('Clear recent?')) { recent = []; await setLocal({ recent: [] }); renderRecent(); } });
