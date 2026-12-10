@@ -200,7 +200,9 @@ function handle(req, res) {
     // ---- my ACD status: the undocumented endpoint (405 on GET on the real tenant); accepts {statusId|_id} or /status/{id} ----
     if (path === '/users/api/status' && req.method === 'GET') return json(res, 405, { error: 'Method Not Allowed' });
     if ((path === '/users/api/status' && req.method === 'POST') || ((m = /^\/users\/api\/status\/([^/]+)$/.exec(path)) && (req.method === 'POST' || req.method === 'PUT'))) {
-      const sid = (path === '/users/api/status') ? (j && (j.statusId || j._id || j.status)) : m[1];
+      if (path !== '/users/api/status') return json(res, 404, { error: 'not found' });                  // the real tenant has no /status/{id}
+      if (j && j.status !== undefined && typeof j.status !== 'number') return json(res, 400, { error: 'status must be a number' });
+      const sid = j && (j._id || j.statusId);
       const def = CATALOG.find((s) => s._id === sid); if (!def) return json(res, 400, { error: 'unknown status ' + sid });
       S.sessions[me._id] = def.status; S.sessionSince[me._id] = Date.now(); S.lastStatus = { user: me._id, statusId: sid, via: req.method + ' ' + path, body: j };
       return json(res, 200, { ok: true, status: def.status, statusId: sid });

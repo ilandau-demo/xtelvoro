@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.1 — 2026-12-10 — install page; status change fixed
+- **Install folder & updates now live on a page that opens in a tab**
+  (⚙ → Updates → *Choose install folder…* / *Install now* / *Open the install
+  page*). Chrome does not expose the folder picker inside the side panel,
+  which produced "This browser has no folder picker". The page picks the
+  folder, checks for updates, installs in place and reloads the extension.
+- **Status change** sent a wrong body (`HTTP 400`): the tenant's
+  `/users/api/status` takes the status document from the catalogue (the
+  desktop posts whole objects), and `/status/{id}` does not exist. XTelvoro
+  now posts the catalogue entry, with two smaller shapes as fallbacks, and
+  the toast/log show the server's own error text if all fail.
+- The suggested action map includes the status and supervisor actions.
+
 ## 1.3.0 — 2026-12-10 — status control, supervisor tools, click-to-call, shortcuts, text alerts, server history
 - **Set your own status.** The Team tab starts with your own row (name,
   status, how long) and a picker of the agent-selectable statuses from the

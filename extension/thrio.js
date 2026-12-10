@@ -336,7 +336,7 @@
         .replace(/\{digits\}/g, encodeURIComponent(ctx.digits || '')).replace(/\{priority\}/g, String(ctx.priority || 3))
         .replace(/\{messageJson\}/g, JSON.stringify(ctx.message || '')).replace(/\{numberJson\}/g, JSON.stringify(ctx.number || ''))
         .replace(/\{summaryJson\}/g, JSON.stringify(ctx.summary ?? null)).replace(/\{kind\}/g, ctx.kind || '')
-        .replace(/\{status\}/g, ctx.status || '').replace(/\{statusName\}/g, ctx.statusName || '');
+        .replace(/\{status\}/g, ctx.status || '').replace(/\{statusName\}/g, ctx.statusName || '').replace(/\{statusCode\}/g, ctx.statusCode == null ? 'null' : String(ctx.statusCode)).replace(/\{statusJson\}/g, JSON.stringify(ctx.statusObj || { _id: ctx.status, name: ctx.statusName, status: ctx.statusCode == null ? undefined : Number(ctx.statusCode) }));
       const url = /^https?:/.test(a.path) ? fill(a.path) : this.location + fill(a.path);
       const init = { method: (a.method || 'POST').toUpperCase(), headers: { Authorization: this.token, Accept: 'application/json', 'nextiva-platform': 'next2' }, cache: 'no-store' };
       if (ctx.deviceId) init.headers.deviceid = ctx.deviceId;            // the desktop identifies the call's device this way (muteme etc.)
@@ -412,7 +412,7 @@
       const map = new Map();
       const byCode = new Map();
       for (const s of items) {
-        const def = { id: String(s._id), name: s.name || s.description || s._id, kind: s.status, presentToAgent: s.presentToAgent };
+        const def = { id: String(s._id), name: s.name || s.description || s._id, kind: s.status, presentToAgent: s.presentToAgent, raw: s };
         map.set(String(s._id), def);
         if (s.statusId != null) map.set('sid:' + s.statusId, def);
         const code = s.status == null ? '0' : String(s.status);
@@ -873,7 +873,7 @@
       }) : null;
       // statuses an agent can pick (catalog entries shown to agents: Available and the not-ready reasons)
       const seenSt = new Set();
-      const statuses = this.catalog ? [...this.catalog.values()].filter((d) => d && d.id && !seenSt.has(d.id) && seenSt.add(d.id) && d.presentToAgent !== false && (d.kind == null || [0, 3].includes(Number(d.kind)))).map((d) => ({ id: d.id, name: d.name, kind: d.kind })) : [];
+      const statuses = this.catalog ? [...this.catalog.values()].filter((d) => d && d.id && !seenSt.has(d.id) && seenSt.add(d.id) && d.presentToAgent !== false && (d.kind == null || [0, 3].includes(Number(d.kind)))).map((d) => ({ id: d.id, name: d.name, kind: d.kind, raw: d.raw || null })) : [];
       return {
         statuses,
         users, me, services: this.services,

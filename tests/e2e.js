@@ -436,7 +436,7 @@ async function main() {
     const n = (await log()).length;
     await page.selectOption('#me #meStatus', 's-lunch');
     const l = await waitFor(async () => find(await logSince(n), (x) => /^\/users\/api\/status/.test(x.path) && x.method !== 'GET'), { what: 'status request' });
-    expect(l.method === 'POST' && l.path === '/users/api/status' && l.body.statusId === 's-lunch', 'POST /users/api/status {statusId}: ' + JSON.stringify(l.body));
+    expect(l.method === 'POST' && l.path === '/users/api/status' && l.body._id === 's-lunch' && l.body.status === 3 && l.body.name === 'Lunch', 'POST /users/api/status with the catalogue\'s status document: ' + JSON.stringify(l.body));
     await waitFor(() => page.$eval('#me .merow', (e) => /Lunch/.test(e.textContent) && e.querySelector('.dot.dnd')), { what: 'me row shows Lunch (code 3) from the session' });
     expect(/Status → Lunch/.test(await page.$eval('#ccLog', (e) => e.textContent)), 'logged');
     await page.selectOption('#me #meStatus', 's-avail');
@@ -754,6 +754,27 @@ async function main() {
     const m = await sw.evaluate(() => updateMirrorFor('https://raw.githubusercontent.com/ilandau-demo/xtelvoro/main/releases/latest.json'));
     expect(m && m.url === 'https://api.github.com/repos/ilandau-demo/xtelvoro/contents/releases/latest.json?ref=main' && m.origin === 'https://api.github.com/*', 'raw → API mapping: ' + JSON.stringify(m));
     expect((await sw.evaluate(() => updateMirrorFor('https://example.com/latest.json'))) === null, 'no mirror for other hosts');
+  });
+
+  await test('install page (a tab): has the folder picker API, shows the latest version and installs into a chosen folder', async () => {
+    const ip = await context.newPage();
+    await ip.goto(`chrome-extension://${extId}/install.html?install=1`);
+    expect(await ip.evaluate(() => typeof window.showDirectoryPicker === 'function'), 'folder picker available in a tab');
+    await waitFor(() => ip.$eval('#latestVer', (e) => e.textContent === '9.9.9'), { what: 'latest version shown after the auto-check' });
+    expect(/choose the folder first/.test(await ip.$eval('#install', (b) => b.textContent)), 'install disabled until a folder is chosen');
+    // stand in for the picker with an OPFS folder, as the page would store it
+    await ip.evaluate(async () => { const root = await navigator.storage.getDirectory(); const d = await root.getDirectoryHandle('xt-page-install', { create: true }); await idbSet('extDir', d); await chrome.storage.local.set({ installDirName: 'xt-page-install:' + Date.now() }); });
+    await ip.reload();
+    await waitFor(() => ip.$eval('#dirName', (e) => e.textContent === 'xt-page-install'), { what: 'folder remembered' });
+    await waitFor(() => ip.$eval('#install', (b) => !b.disabled && /Install 9\.9\.9 into xt-page-install/.test(b.textContent)), { what: 'install enabled' });
+    await ip.evaluate(() => { chrome.runtime.reload = () => { window.__reloaded = true; }; });
+    await ip.click('#install');
+    await waitFor(() => ip.$eval('#progress', (e) => /Installed .* into xt-page-install/.test(e.textContent) ? e.textContent : null), { what: 'installed from the page', timeout: 30000 });
+    await waitFor(() => ip.evaluate(() => window.__reloaded === true), { what: 'extension reload requested' });
+    const v = await ip.evaluate(async () => { const root = await navigator.storage.getDirectory(); const d = await root.getDirectoryHandle('xt-page-install'); return JSON.parse(await (await (await d.getFileHandle('manifest.json')).getFile()).text()).version; });
+    expect(/^\d+\.\d+\.\d+$/.test(v), 'manifest written: ' + v);
+    await ip.evaluate(() => idbSet('extDir', undefined));
+    await ip.close();
   });
 
   await test('options page loads with the status rules and the statuses seen on the tenant', async () => {

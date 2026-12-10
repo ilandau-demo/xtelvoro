@@ -13,10 +13,11 @@ const DEFAULT_ACTIONS = {
   record:     { method: 'POST', path: '/users/api/calls/{callId}/record', body: '{}', fallbackMethod: false },
   record_stop:{ method: 'DELETE', path: '/users/api/calls/{callId}/record', body: '', fallbackMethod: false },
   disposition:{ method: 'POST', path: '/users/api/workitems/{workitem}/disposition', body: '{"dispositionId":"{disposition}","id":"{disposition}","mediaType":"{kind}","summary":{summaryJson}}', fallbackMethod: false },
-  // my own ACD status: /users/api/status answers 405 to GET (so it exists for POST/PUT); the body is not documented — three shapes are tried in turn
-  set_status:     { method: 'POST', path: '/users/api/status', body: '{"statusId":"{status}","_id":"{status}","status":"{status}"}', fallbackMethod: false },
-  set_status_alt: { method: 'PUT',  path: '/users/api/status/{status}', body: '{}', fallbackMethod: false },
-  set_status_alt2:{ method: 'POST', path: '/users/api/status/{status}', body: '{}', fallbackMethod: false },
+  // my own ACD status: POST /users/api/status exists (405 on GET, 400 on a wrong body; /status/{id} is 404). The
+  // desktop posts whole objects (seen for dispositions), so the catalogue's status document goes first; then two smaller shapes
+  set_status:     { method: 'POST', path: '/users/api/status', body: '{statusJson}', fallbackMethod: false },
+  set_status_alt: { method: 'POST', path: '/users/api/status', body: '{"statusId":"{status}","status":{statusCode}}', fallbackMethod: false },
+  set_status_alt2:{ method: 'POST', path: '/users/api/status', body: '{"_id":"{status}","name":"{statusName}"}', fallbackMethod: false },
   // supervisor (documented: Dashboards/User): listen / whisper-coach / barge-join a teammate's calls, stop
   sup_listen: { method: 'POST', path: '/users/api/supervisor/users/{target}/listen', body: '{}', fallbackMethod: false },
   sup_coach:  { method: 'POST', path: '/users/api/supervisor/users/{target}/coach', body: '{}', fallbackMethod: false },

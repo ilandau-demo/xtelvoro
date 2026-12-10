@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>XTelvoro — install folder &amp; updates</title>
+<link rel="stylesheet" href="sidepanel.css">
+<style>
+  body { max-width: 620px; margin: 0 auto; padding: 18px 16px 40px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 22px 0 8px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--card); margin: 8px 0; }
+  .state { font-size: 13px; margin: 6px 0; }
+  .big { font-size: 14px; padding: 8px 14px; }
+  #progress { font-family: ui-monospace, monospace; font-size: 12px; margin-top: 8px; min-height: 1.4em; }
+  ol { padding-left: 20px; font-size: 13px; color: var(--muted); }
+  .ok { color: #2e9e5b; } .bad { color: #d05050; }
+</style>
+</head>
+<body>
+<h1>XTelvoro — install folder &amp; updates</h1>
+<p class="muted small">Chrome only lets a normal tab pick folders, so this page handles the one-click updates for the side panel. Keep it bookmarked or open it from ⚙ → Updates.</p>
+
+<h2>1 · Install folder</h2>
+<div class="card">
+  <div class="state">Folder: <strong id="dirName">not set</strong> <span id="dirInfo" class="muted"></span></div>
+  <div class="row inline"><button type="button" id="pick" class="primary big">Choose the folder XTelvoro is loaded from…</button><button type="button" id="forget" hidden>Forget</button></div>
+  <ol>
+    <li>Unzip a release into a folder you keep (for example <code>C:\Users\you\Downloads\XTelvoro</code>).</li>
+    <li>On <code>chrome://extensions</code> (Developer mode on) use <em>Load unpacked</em> and pick that folder.</li>
+    <li>Choose the same folder here, once.</li>
+  </ol>
+</div>
+
+<h2>2 · Update</h2>
+<div class="card">
+  <div class="state">Installed: <strong id="curVer"></strong> · Latest: <strong id="latestVer">?</strong> <span id="latestNote" class="muted small"></span></div>
+  <div class="row inline"><button type="button" id="install" class="primary big" disabled>Install</button><button type="button" id="check">Check for updates</button><button type="button" id="download">Download zip instead</button></div>
+  <div id="progress"></div>
+  <p class="small muted">Install downloads the release, writes it into the folder (manifest last) and reloads XTelvoro; the side panel reopens on the new version. Chrome asks once per session to allow changes to the folder. Your accounts, groups and quick texts are kept.</p>
+</div>
+<script src="installer.js"></script>
+<script src="install.js"></script>
+</body>
+</html>

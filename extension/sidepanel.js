@@ -419,12 +419,12 @@ async function setMyStatus(s) {
   if (statusBusy) return; statusBusy = true; renderMeRow();
   let r = null;
   for (const name of ['set_status', 'set_status_alt', 'set_status_alt2']) {
-    r = await runAction(name, { status: s.id, statusName: s.name }, `Status → ${s.name}${name !== 'set_status' ? ' (' + name + ')' : ''}`, current);
+    r = await runAction(name, { status: s.id, statusName: s.name, statusCode: s.kind, statusObj: s.raw || null }, `Status → ${s.name}${name !== 'set_status' ? ' (' + name + ')' : ''}`, current);
     if (r && r.ok) break;
   }
   statusBusy = false;
   if (r && r.ok) { showToast(`Status: ${s.name}`); if (snap && snap.me) { snap.me.raw_status = s.name; snap.me.status = Number(s.kind) === 0 ? 'available' : 'dnd'; } lastSig = ''; render(true); }
-  else { showToast('Could not change status: ' + (r && r.error) + ' — see ⚙ log'); renderMeRow(); }
+  else { showToast('Could not change status: ' + (r && (r.error || ('HTTP ' + r.status + (r.body ? ' · ' + r.body.slice(0, 80) : '')))) + ' — see ⚙ log'); renderMeRow(); }
 }
 function renderFoot() {
   const f = $('#foot');
@@ -866,6 +866,9 @@ const CC_FIXES = {
   conference: { from: '/users/api/calls/{callId}/conference', to: '/users/api/calls/{callId}/userconference/{target}', body: '{}' },
   unmute: { from: '/users/api/calls/{callId}/unmute', to: '/users/api/calls/muteme', method: 'DELETE', fallbackMethod: false },
   disposition: { from: '/users/api/workitems/{workitem}/disposition', fromBody: '{"dispositionId":"{disposition}"}', to: '/users/api/workitems/{workitem}/disposition', body: '{"dispositionId":"{disposition}","id":"{disposition}","mediaType":"{kind}","summary":{summaryJson}}' },
+  set_status: { from: '/users/api/status', fromBody: '{"statusId":"{status}","_id":"{status}","status":"{status}"}', to: '/users/api/status', body: '{statusJson}' },
+  set_status_alt: { from: '/users/api/status/{status}', to: '/users/api/status', method: 'POST', body: '{"statusId":"{status}","status":{statusCode}}' },
+  set_status_alt2: { from: '/users/api/status/{status}', to: '/users/api/status', method: 'POST', body: '{"_id":"{status}","name":"{statusName}"}' },
 };
 (async () => {
   const { callActions } = await chrome.storage.local.get('callActions');
@@ -903,6 +906,15 @@ const CC_SUGGESTED = {
   dial:       { method: 'POST', path: '/users/api/calls', body: '{"to":{numberJson},"campaignId":"{campaign}","fromAddressOption":{fromOption}}', fallbackMethod: false },
   call_user:  { method: 'POST', path: '/users/api/users/{target}/calls', body: '{}', fallbackMethod: false },
   sms:        { method: 'POST', path: '/users/api/sms', body: '{"to":{numberJson},"campaignId":"{campaign}","fromAddressOption":{fromOption},"message":{messageJson}}', fallbackMethod: false },
+  // my status + supervisor (mirrors background DEFAULT_ACTIONS)
+  set_status:     { method: 'POST', path: '/users/api/status', body: '{statusJson}', fallbackMethod: false },
+  set_status_alt: { method: 'POST', path: '/users/api/status', body: '{"statusId":"{status}","status":{statusCode}}', fallbackMethod: false },
+  set_status_alt2:{ method: 'POST', path: '/users/api/status', body: '{"_id":"{status}","name":"{statusName}"}', fallbackMethod: false },
+  sup_listen: { method: 'POST', path: '/users/api/supervisor/users/{target}/listen', body: '{}', fallbackMethod: false },
+  sup_coach:  { method: 'POST', path: '/users/api/supervisor/users/{target}/coach', body: '{}', fallbackMethod: false },
+  sup_join:   { method: 'POST', path: '/users/api/supervisor/users/{target}/join', body: '{}', fallbackMethod: false },
+  sup_record: { method: 'POST', path: '/users/api/supervisor/users/{target}/record', body: '{}', fallbackMethod: false },
+  sup_stop:   { method: 'DELETE', path: '/users/api/supervisor', body: '{}', fallbackMethod: false },
 };
 const CC_TEMPLATE = Object.fromEntries(Object.keys(CC_SUGGESTED).map((k) => [k, { method: 'POST', path: '', body: '' }]));
 async function loadCc() {
@@ -960,12 +972,6 @@ async function saveUpdateSource() {
 // ---- in-place updates: XTelvoro rewrites the folder Chrome loads it from ----
 // The folder handle (File System Access API) lives in IndexedDB; the click on
 // "Update now" is the user gesture that re-grants write permission when needed.
-const IDB = { name: 'xtelvoro', store: 'handles' };
-function idbOpen() { return new Promise((res, rej) => { const r = indexedDB.open(IDB.name, 1); r.onupgradeneeded = () => r.result.createObjectStore(IDB.store); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
-async function idbGet(k) { const db = await idbOpen(); return new Promise((res, rej) => { const t = db.transaction(IDB.store).objectStore(IDB.store).get(k); t.onsuccess = () => res(t.result); t.onerror = () => rej(t.error); }); }
-async function idbSet(k, v) { const db = await idbOpen(); return new Promise((res, rej) => { const t = db.transaction(IDB.store, 'readwrite').objectStore(IDB.store); const q = v === undefined ? t.delete(k) : t.put(v, k); q.onsuccess = () => res(); q.onerror = () => rej(q.error); }); }
-async function installDir() { try { return (await idbGet('extDir')) || null; } catch { return null; } }
-async function readManifestIn(dir) { try { const f = await (await dir.getFileHandle('manifest.json')).getFile(); return JSON.parse(await f.text()); } catch { return null; } }
 async function renderInstallDir() {
   const dir = await installDir(); const el = $('#upFolderState');
   $('#upFolderForget').hidden = !dir;
@@ -974,70 +980,31 @@ async function renderInstallDir() {
   const mf = perm === 'granted' ? await readManifestIn(dir) : null;
   el.textContent = `${dir.name}${mf ? ` · XTelvoro ${mf.version} on disk` : perm !== 'granted' ? ' · access is re-confirmed on Update now' : ' · no manifest.json yet'}`; el.className = '';
 }
+// Chrome does not expose the folder picker (File System Access API) inside the
+// side panel, only in a normal tab: install.html does the picking and the
+// writing there. In a tab (tests) the panel can do it itself.
+const fsHere = () => typeof window.showDirectoryPicker === 'function';
+function openInstallPage(install) { chrome.tabs.create({ url: chrome.runtime.getURL('install.html' + (install ? '?install=1' : '')) }).catch(() => window.open(chrome.runtime.getURL('install.html'))); }
 // asks for the folder Chrome loads XTelvoro from (must be called from a click); returns the handle or null
 async function pickInstallDir() {
-  if (!window.showDirectoryPicker) { showToast('This browser has no folder picker — use Download zip'); return null; }
+  if (!fsHere()) { openInstallPage(false); return null; }
   let dir;
   try { dir = await window.showDirectoryPicker({ id: 'xtelvoro-install', mode: 'readwrite' }); } catch (e) { if (e && e.name !== 'AbortError') showToast('Folder picker: ' + e.message); return null; }
-  const mf = await readManifestIn(dir);
-  let hasFiles = false; for await (const _ of dir.keys()) { hasFiles = true; break; }
-  if (hasFiles && (!mf || mf.name !== 'XTelvoro')) { showToast('That folder does not hold XTelvoro (no XTelvoro manifest.json) — pick the folder you loaded unpacked'); return null; }
+  const chk = await checkInstallDir(dir);
+  if (!chk.ok) { showToast(chk.error); return null; }
   await idbSet('extDir', dir); await renderInstallDir();
-  showToast(mf ? `Install folder set (${mf.version} on disk)` : 'Install folder set (empty) — load it unpacked on the extensions page');
+  showToast(chk.manifest ? `Install folder set (${chk.manifest.version} on disk)` : 'Install folder set (empty) — load it unpacked on the extensions page');
   return dir;
 }
 $('#upFolder').addEventListener('click', () => pickInstallDir());
+$('#upPage').addEventListener('click', () => openInstallPage(false));
 $('#upFolderForget').addEventListener('click', async () => { await idbSet('extDir', undefined); renderInstallDir(); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.installDirName && $('#sdlg').open) renderInstallDir(); });
 // zip reader: central directory + DecompressionStream('deflate-raw'); enough for the release zips
-async function unzipEntries(buf) {
-  const dv = new DataView(buf), u8 = new Uint8Array(buf), td = new TextDecoder();
-  let eocd = -1; for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 70000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-  if (eocd < 0) throw new Error('not a zip file');
-  const count = dv.getUint16(eocd + 10, true); let p = dv.getUint32(eocd + 16, true); const entries = [];
-  for (let i = 0; i < count; i++) {
-    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('damaged zip');
-    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), usize = dv.getUint32(p + 24, true), nlen = dv.getUint16(p + 28, true), elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), lho = dv.getUint32(p + 42, true);
-    const name = td.decode(u8.subarray(p + 46, p + 46 + nlen)); p += 46 + nlen + elen + clen;
-    entries.push({ name, dir: name.endsWith('/'), method, csize, usize, lho });
-  }
-  const read = async (e) => {
-    const start = e.lho + 30 + dv.getUint16(e.lho + 26, true) + dv.getUint16(e.lho + 28, true);
-    const slice = buf.slice(start, start + e.csize);
-    if (e.method === 0) return slice;
-    if (e.method !== 8) throw new Error('unsupported zip compression ' + e.method);
-    return new Response(new Blob([slice]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
-  };
-  return { entries, read };
-}
-// writes a release zip into a directory handle; manifest.json goes last so a
-// half-written update never carries the new manifest. Returns the manifest.
-async function installZipInto(dir, buf, progress) {
-  const z = await unzipEntries(buf);
-  const files = z.entries.filter((e) => !e.dir && !e.name.startsWith('__MACOSX/') && !e.name.split('/').some((s) => s === '..' || s === ''));
-  const mfEntry = files.find((e) => e.name === 'manifest.json');
-  if (!mfEntry) throw new Error('manifest.json is not at the root of the zip');
-  const manifest = JSON.parse(new TextDecoder().decode(await z.read(mfEntry)));
-  if (manifest.name !== 'XTelvoro') throw new Error('that zip is not XTelvoro');
-  const order = files.filter((e) => e !== mfEntry).concat([mfEntry]);
-  let n = 0;
-  for (const e of order) {
-    const parts = e.name.split('/'); let d = dir;
-    for (const seg of parts.slice(0, -1)) d = await d.getDirectoryHandle(seg, { create: true });
-    const fh = await d.getFileHandle(parts[parts.length - 1], { create: true });
-    const w = await fh.createWritable(); await w.write(await z.read(e)); await w.close();
-    n++; if (progress) progress(n, order.length, e.name);
-  }
-  return manifest;
-}
 async function installInPlace(dir, info) {
   const st = $('#upStatus');
   try {
-    st.textContent = `Downloading ${info.latest}…`;
-    const r = await fetch(info.zip, { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status + ' fetching the zip');
-    const buf = await r.arrayBuffer();
-    const mf = await installZipInto(dir, buf, (n, total, name) => { st.textContent = `Installing ${info.latest}: ${n}/${total} ${name.length > 28 ? '…' + name.slice(-26) : name}`; });
-    const back = await readManifestIn(dir);
-    if (!back || back.version !== mf.version) throw new Error('could not read the new manifest back from ' + dir.name);
+    const mf = await installRelease(dir, info, (t) => { st.textContent = t; });
     st.textContent = `Installed ${mf.version} in ${dir.name} — reloading XTelvoro…`;
     logAction(`Update to ${mf.version}`, { ok: true, status: 200 });
     showToast(`XTelvoro ${mf.version} installed — reloading`);
@@ -1053,6 +1020,15 @@ async function installInPlace(dir, info) {
 $('#upNow').addEventListener('click', async () => {
   // the click is the gesture for both permissions; ask for the folder first (it may prompt)
   const dir = await installDir();
+  if (dir && !fsHere()) {                      // side panel: no file-system access here → the install page does it
+    if (!await saveUpdateSource()) return;
+    $('#upStatus').textContent = 'Checking…';
+    const info = await chrome.runtime.sendMessage({ type: 'check-update' }).catch((e) => ({ error: String(e) }));
+    renderUpdate(info);
+    if (!info || info.error) { showToast('Check failed: ' + (info && info.error)); return; }
+    if (!info.available) { showToast('Up to date'); return; }
+    openInstallPage(true); return;
+  }
   let canWrite = false;
   if (dir) { try { canWrite = (await dir.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch { canWrite = false; } }
   if (!await saveUpdateSource()) { renderUpdate(await chrome.runtime.sendMessage({ type: 'check-update' })); return; }
@@ -1070,6 +1046,7 @@ $('#upNow').addEventListener('click', async () => {
   } finally { $('#upNow').disabled = false; }
 });
 $('#upInstall').addEventListener('click', async () => {
+  if (!fsHere()) { openInstallPage(true); return; }                   // side panel → the install page picks the folder and installs
   let dir = await installDir(); const { updateInfo } = await getLocal('updateInfo');
   if (!dir) { dir = await pickInstallDir(); if (!dir) return; }        // first time: pick the folder, then install
   let ok = false; try { ok = (await dir.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch {}
