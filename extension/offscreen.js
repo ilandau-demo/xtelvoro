@@ -54,6 +54,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       e.client.contactsSearch(msg.q).then(sendResponse).catch(() => sendResponse([]));
       return true;
     }
+    case 'sup-workitems': {
+      const e = eng(msg);
+      if (!e) { sendResponse({ ok: false, error: 'engine not running for this account' }); return; }
+      e.client.supervisorWorkitems(msg.user).then((list) => sendResponse({ ok: true, workitems: list })).catch((err) => sendResponse({ ok: false, error: String(err.message || err) }));
+      return true;
+    }
+    case 'history': {
+      const e = eng(msg);
+      if (!e) { sendResponse({ ok: false, error: 'engine not running for this account' }); return; }
+      e.client.history(msg.range, msg.q).then((list) => sendResponse({ ok: true, items: list })).catch((err) => sendResponse({ ok: false, error: String(err.message || err) }));
+      return true;
+    }
     case 'contact-get': {
       const e = eng(msg);
       if (!e) { sendResponse({ ok: false, error: 'engine not running for this account' }); return; }

@@ -49,6 +49,14 @@ below is what the extension needs, in the shapes seen on real tenants.
 | Call a user | `POST /users/api/users/{{userId}}/calls` `{}` *doc* — rings my line first, then theirs |
 | SMS | `POST /users/api/sms` `{"to","campaignId","fromAddressOption","message"}` *doc* — agent texts use the personal-inbox campaign |
 
+## My status, supervisor, history
+| Call | Notes |
+|---|---|
+| `POST /users/api/status` `{"statusId"}` · `PUT`/`POST /users/api/status/{{statusId}}` | set my ACD status — endpoint exists (405 on GET) but the body is not documented; XTelvoro tries these three shapes in order |
+| `POST /users/api/supervisor/users/{{userId}}/listen` · `…/coach` · `…/join` · `…/record` · `DELETE /users/api/supervisor` | Listen / Whisper / Barge / Record / Stop (documented: Dashboards/User) |
+| `GET /users/api/supervisor/users/{{userId}}/workitems` | a teammate's active engagements (supervisor view) |
+| `GET /analytics/api/v1/types/workitems/history?rangeType=today&q=*` | finished workitems (Recent ☁); fields mapped defensively (`channelType`, `type`, `fromAddress`/`toAddress`, `contact`, `campaignId`, `createdAt`, `terminatedAt`, `dispositionName`) |
+
 ## Reference lists
 | Call | Used for |
 |---|---|

@@ -335,7 +335,8 @@
         .replace(/\{fromOption\}/g, String(ctx.fromOption || 1)).replace(/\{disposition\}/g, ctx.disposition || '').replace(/\{queue\}/g, ctx.queue || '')
         .replace(/\{digits\}/g, encodeURIComponent(ctx.digits || '')).replace(/\{priority\}/g, String(ctx.priority || 3))
         .replace(/\{messageJson\}/g, JSON.stringify(ctx.message || '')).replace(/\{numberJson\}/g, JSON.stringify(ctx.number || ''))
-        .replace(/\{summaryJson\}/g, JSON.stringify(ctx.summary ?? null)).replace(/\{kind\}/g, ctx.kind || '');
+        .replace(/\{summaryJson\}/g, JSON.stringify(ctx.summary ?? null)).replace(/\{kind\}/g, ctx.kind || '')
+        .replace(/\{status\}/g, ctx.status || '').replace(/\{statusName\}/g, ctx.statusName || '');
       const url = /^https?:/.test(a.path) ? fill(a.path) : this.location + fill(a.path);
       const init = { method: (a.method || 'POST').toUpperCase(), headers: { Authorization: this.token, Accept: 'application/json', 'nextiva-platform': 'next2' }, cache: 'no-store' };
       if (ctx.deviceId) init.headers.deviceid = ctx.deviceId;            // the desktop identifies the call's device this way (muteme etc.)
@@ -428,6 +429,33 @@
     async queuesList()   { const { items } = await this.getAll('/data/api/types/queue', { rows: 500 }); return items.filter((q) => q && !q.deletedAt).map((q) => ({ id: String(q._id), name: nameOf(q) })); }
     async dispositions() { const { items } = await this.getAll('/data/api/types/disposition', { rows: 500 }); return items.filter((d) => d && !d.deletedAt).map((d) => ({ id: String(d._id), name: nameOf(d), code: d.disposition ?? d.code ?? null, campaigns: idList(d.campaignIds ?? d.campaigns ?? d.campaignId ?? (d.settings && d.settings.campaigns)), media: d.mediaType ?? d.channelType ?? d.media ?? null })); }
     async contactsSearch(q) { const body = await this.get('/data/api/types/contact', { q: q || '*', rows: 30, start: 0 }); const { items } = unwrapList(body); return items.map(mapContact); }
+    // supervisor view of a teammate's engagements (documented: Dashboards/User › Workitems)
+    async supervisorWorkitems(userId) {
+      const r = await this.rawGet(`/users/api/supervisor/users/${encodeURIComponent(userId)}/workitems`);
+      if (!r.ok) throw new Error(`${r.status} on supervisor workitems`);
+      const items = Array.isArray(r.json) ? r.json : (r.json && (r.json.objects || r.json.data || r.json.items)) || [];
+      return items.filter((w) => w && typeof w === 'object').map(summariseWorkitem);
+    }
+    // today's (or a range's) finished workitems from the analytics store (documented: History › Search Workitems)
+    async history(rangeType, q) {
+      const { items } = await this.getAll('/analytics/api/v1/types/workitems/history', { rangeType: rangeType || 'today', q: q || '*', rows: 200 });
+      return items.filter((w) => w && typeof w === 'object').map((w) => {
+        const type = lower(w.channelType || w.mediaType || w.channel || (/sms|text/i.test(w.type) ? 'sms' : 'voice'));
+        const kind = w.type || w.workitemType || '';
+        const outbound = /out/i.test(kind) || lower(w.direction) === 'outbound';
+        const c = w.contact || {};
+        return {
+          id: String(w.workitemId || w._id || w.id), type, kind, direction: outbound ? 'outbound' : 'inbound',
+          number: String((outbound ? (w.toAddress || w.originalToAddress || w.to) : (w.fromAddress || w.callerId || w.from)) || w.phoneNumber || ''),
+          name: w.displayName || [c.firstName, c.lastName].filter(Boolean).join(' ') || c.name || '',
+          contact_id: w.contactId || c._id || null, campaign: w.campaignId || null, queue: w.queueId || null, agent: w.agentUsername || w.userId || null,
+          at: w.createdAt || w.startedAt || w.assignedAt || w.modifiedAt || null, ended: w.terminatedAt || w.endedAt || null,
+          duration: w.duration ?? (w.terminatedAt && (w.connectedAt || w.createdAt) ? Math.round((w.terminatedAt - (w.connectedAt || w.createdAt)) / 1000) : null),
+          disposition: w.dispositionName || (w.disposition && (w.disposition.name || w.disposition)) || null, recording: w.recordingId || w.recordingUrl || null,
+          summary: summaryOf(w).text || null,
+        };
+      });
+    }
     // CRM contact by id, create (documented: CRM/Contact › Retrieve / Create)
     async contactGet(id) { const c = await this.get('/data/api/types/contact/' + encodeURIComponent(id)); return mapContact(c); }
     async contactCreate(fields) {
@@ -843,7 +871,11 @@
         inbox_campaign: (this.client.meRecord && this.client.meRecord.personalInboxCampaignId) || null,
         session: redact(meRow),
       }) : null;
+      // statuses an agent can pick (catalog entries shown to agents: Available and the not-ready reasons)
+      const seenSt = new Set();
+      const statuses = this.catalog ? [...this.catalog.values()].filter((d) => d && d.id && !seenSt.has(d.id) && seenSt.add(d.id) && d.presentToAgent !== false && (d.kind == null || [0, 3].includes(Number(d.kind)))).map((d) => ({ id: d.id, name: d.name, kind: d.kind })) : [];
       return {
+        statuses,
         users, me, services: this.services,
         connected: this.connected, stale, error: this.lastError,
         ringing: users.filter((u) => u.status === 'ringing').length,

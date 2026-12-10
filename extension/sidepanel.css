@@ -210,6 +210,13 @@ body.oncall .person .callbtn, body.oncall .person .ic small { display: none; }
 
 .recent button[data-a="contact"].known { color: var(--accent); }
 .wi .wbody .who .ct { font-size: 11px; color: var(--accent); margin-left: 4px; cursor: pointer; }
+/* my own status row at the top of the Team tab */
+.merow { display: flex; align-items: center; gap: 8px; padding: 6px 8px; margin: 2px 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.merow .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.merow .nm { flex: 1; min-width: 0; font-size: 12px; }
+.merow .nm div:last-child { color: var(--muted); font-size: 11px; }
+.merow select { max-width: 160px; font-size: 12px; padding: 3px 6px; margin: 0; }
+.recent .ic.cloud { opacity: .7; }
 /* call summary viewer / editor: the desktop's HTML assumes a white page */
 dialog.wide { width: min(600px, 96vw); }
 .summary { background: #fff; color: #111; border-radius: 8px; padding: 10px 12px; max-height: 55vh; overflow: auto; font: 13px/1.45 Inter, "Segoe UI", system-ui, sans-serif; }

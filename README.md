@@ -30,11 +30,14 @@ tabs switches between them.
 
 ## What it does
 
-**Team** — everyone on the tenant with their live status (Available, On a
+**Team** — your own row first, with a picker to **set your status**; then
+everyone on the tenant with their live status (Available, On a
 call, Unavailable, Offline…). Filter chips (Online first, by default), search
 as you type, status or name view, pinned people, custom groups, alert rules
 ("tell me when Carol is free", optional spoken alert), 📞 call a teammate,
-and while you are on a call: **Xfer / Warm / Conf** on any person.
+and while you are on a call: **Xfer / Warm / Conf** on any person. Open a
+teammate who is on a call to **supervise**: see their engagements and Listen /
+Whisper / Barge / Record / Stop (supervisor rights required).
 
 **Engagements** — every active workitem on every account appears above the
 tabs with its channel (voice, SMS, chat…) and contact. Voice: **Hold / Resume**,
@@ -64,7 +67,13 @@ OpenAI-compatible or ElevenLabs voice can be chosen instead.
 text (new texts go out on your personal-inbox campaign), customisable quick
 texts with `{name}`, `{me}` and `{number}` placeholders.
 
-**Recent** — calls and texts seen on any account, named from the CRM
+**Anywhere in Chrome** — select a phone number on a page and right-click:
+*Call "…" with XTelvoro* / *Text "…" with XTelvoro*. Shortcuts: Alt+Shift+X
+opens the panel, Alt+Shift+M mute/unmute, Alt+Shift+H hold/resume. Incoming
+texts and chats raise a notification with a *Reply in XTelvoro* button.
+
+**Recent** — calls and texts seen on any account (plus ☁ today's history from
+the server on request), named from the CRM
 (numbers are looked up in your Contact Center's contacts); 👤 opens the
 contact or adds one for an unknown number; 📞 / 💬 call or text back **on the
 same campaign the original call or text used**.

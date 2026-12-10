@@ -143,7 +143,7 @@
   <div class="tab" data-tab="recent" hidden>
     <div class="presets-head"><span class="muted small">Calls and texts on every account · 👤 opens or adds the CRM contact · redial reuses the call's campaign</span></div>
     <div id="recentList"></div>
-    <div class="row"><button type="button" id="recentClear">Clear</button></div>
+    <div class="row inline"><button type="button" id="recentHistory" title="Today's calls and texts from the Contact Center's history (this account)">☁ Load today from the server</button><span class="sp"></span><button type="button" id="recentClear">Clear</button></div>
   </div>
 
   <footer><span id="foot"></span> <button id="refresh" class="link" title="Refresh now">↻</button></footer>
@@ -172,6 +172,12 @@
     <fieldset id="pdCall" hidden>
       <legend>Your current call</legend>
       <div class="row inline"><button type="button" data-act="transfer">Transfer</button><button type="button" data-act="warm">Warm transfer</button><button type="button" data-act="conference">Conference</button></div>
+    </fieldset>
+    <fieldset id="pdSup" hidden>
+      <legend>Supervise</legend>
+      <div id="pdSupWis" class="small muted"></div>
+      <div class="row inline"><button type="button" data-sup="sup_listen" title="Hear the call; nobody hears you">👂 Listen</button><button type="button" data-sup="sup_coach" title="Only the agent hears you">🗣 Whisper</button><button type="button" data-sup="sup_join" title="Join the call">⤵ Barge</button><button type="button" data-sup="sup_record" title="Record the agent's call">⏺ Record</button><button type="button" data-sup="sup_stop" title="Stop listening / coaching / barging">⏹ Stop</button></div>
+      <div class="small muted">Needs supervisor rights on the tenant; XTelvoro rings your line first, as the desktop does.</div>
     </fieldset>
     <details><summary>Raw record</summary><pre id="pdRaw" class="out"></pre></details>
     <div class="row"><button value="cancel">Close</button><button value="save" class="primary">Save rule</button></div>

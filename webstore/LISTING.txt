@@ -1,4 +1,4 @@
-CHROME WEB STORE LISTING - XTelvoro, extension 1.2.9
+CHROME WEB STORE LISTING - XTelvoro, extension 1.3.0
 ====================================================
 (paste these into the Developer Dashboard; steps are in STEPS.md)
 
@@ -53,6 +53,7 @@ PERMISSION JUSTIFICATIONS (Privacy tab)
                    running while the service worker sleeps.
   downloads      - downloads the update zip the user asked for.
   tts            - optional spoken availability notifications.
+  contextMenus   - "Call / Text ... with XTelvoro" on a selected phone number.
   Host permission (optional, https://*/*) - requested only for the login server the
                    user enters (Thrio / Nextiva hosts), the voice provider the user
                    configures (huggingface.co for Piper voices, or an API host), and

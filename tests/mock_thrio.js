@@ -59,6 +59,8 @@ function fixture() {
     summaries: {},                                                    // workitemId -> generated summary (served by the single-workitem record only)
     contacts: CONTACTS.map((c) => JSON.parse(JSON.stringify(c))),      // CRM contacts (per tenant)
     ctSeq: 10,
+    history: [],                                                      // analytics history records (finished workitems)
+    supervising: null,                                                // { user, mode } while a supervisor listens/coaches/joins
     seq: 1,
   };
 }
@@ -133,6 +135,7 @@ function handle(req, res) {
       if (path === '/__test/latest') { Object.assign(S.latest, j); return json(res, 200, S.latest); }
       if (path === '/__test/mirror') { S.mirror = j && j.version ? j : null; return json(res, 200, S.mirror); }
       if (path === '/__test/wrapup') { S.wrapup = !!j.on; return json(res, 200, { wrapup: S.wrapup }); }
+      if (path === '/__test/history') { S.history = Array.isArray(j) ? j : []; return json(res, 200, { count: S.history.length }); }
       if (path === '/__test/summary') { const w = wi(j.id); if (!w) return json(res, 404, {}); S.summaries[j.id] = j.text ? { status: j.status || 'COMPLETED', text: j.text } : null; return json(res, 200, w); }
       return json(res, 404, { error: 'unknown test endpoint' });
     }
@@ -194,6 +197,20 @@ function handle(req, res) {
     if ((m = /^\/data\/api\/types\/contact\/([^/]+)$/.exec(path)) && req.method === 'GET') { const c = S.contacts.find((x) => x._id === m[1]); return c ? json(res, 200, Object.assign({ notes: { count: 2, objects: [] } }, c)) : json(res, 404, { error: 'not found' }); }
     if (path === '/users/api/workitems' && req.method === 'GET') { const mine = S.workitems.filter((w) => w.ownedById === me._id); LOG[LOG.length - 1].returned = mine.map((w) => w.workitemId); return json(res, 200, { total: mine.length, objects: mine, count: mine.length }); }
 
+    // ---- my ACD status: the undocumented endpoint (405 on GET on the real tenant); accepts {statusId|_id} or /status/{id} ----
+    if (path === '/users/api/status' && req.method === 'GET') return json(res, 405, { error: 'Method Not Allowed' });
+    if ((path === '/users/api/status' && req.method === 'POST') || ((m = /^\/users\/api\/status\/([^/]+)$/.exec(path)) && (req.method === 'POST' || req.method === 'PUT'))) {
+      const sid = (path === '/users/api/status') ? (j && (j.statusId || j._id || j.status)) : m[1];
+      const def = CATALOG.find((s) => s._id === sid); if (!def) return json(res, 400, { error: 'unknown status ' + sid });
+      S.sessions[me._id] = def.status; S.sessionSince[me._id] = Date.now(); S.lastStatus = { user: me._id, statusId: sid, via: req.method + ' ' + path, body: j };
+      return json(res, 200, { ok: true, status: def.status, statusId: sid });
+    }
+    // ---- supervisor (documented: Dashboards/User) ----
+    if ((m = /^\/users\/api\/supervisor\/users\/([^/]+)\/(listen|coach|join|record)$/.exec(path)) && req.method === 'POST') { if (!Object.values(USERS).some((x) => x._id === m[1])) return json(res, 404, { error: 'no such user' }); S.supervising = { by: me._id, user: m[1], mode: m[2], at: Date.now() }; return json(res, 200, { ok: true }); }
+    if (path === '/users/api/supervisor' && req.method === 'DELETE') { S.supervising = null; return json(res, 200, { ok: true }); }
+    if ((m = /^\/users\/api\/supervisor\/users\/([^/]+)\/workitems$/.exec(path)) && req.method === 'GET') { const theirs = S.workitems.filter((w) => w.ownedById === m[1]); return json(res, 200, { total: theirs.length, objects: theirs, count: theirs.length }); }
+    // ---- history (documented: History › Search Workitems) ----
+    if (path === '/analytics/api/v1/types/workitems/history' && req.method === 'GET') return json(res, 200, page(S.history, u.searchParams));
     // ---- call control (shapes from the HAR captures) ----
     const dev = req.headers.deviceid;
     if (req.method === 'GET' && (m = /^\/users\/api\/workitems\/([^/]+)$/.exec(path))) { const w = wi(m[1]); if (!w) return json(res, 404, { error: 'not found' }); return json(res, 200, Object.assign({}, w, { summary: S.summaries[w.workitemId] || null })); }
@@ -216,7 +233,9 @@ function handle(req, res) {
       else if (op.startsWith('dtmf/')) w.lastDtmf = decodeURIComponent(m[5]);
       return json(res, 200, { ok: true, workitemId: w.workitemId });
     }
-    if ((m = /^\/users\/api\/workitems\/([^/]+)\/disposition$/.exec(path))) { const w = wi(m[1]); if (!w) return json(res, 500, { error: 'not found' }); const did = j && (j.id || j.dispositionId); if (!did) return json(res, 400, { error: 'disposition id required' }); w.disposition = did; w.state = 'dispositioned'; w.dispositionSummary = j.summary; dropWi(w.workitemId); return json(res, 200, Object.assign({}, w)); }
+    if ((m = /^\/users\/api\/workitems\/([^/]+)\/disposition$/.exec(path))) { const w = wi(m[1]); if (!w) return json(res, 500, { error: 'not found' }); const did = j && (j.id || j.dispositionId); if (!did) return json(res, 400, { error: 'disposition id required' }); w.disposition = did; w.state = 'dispositioned'; w.dispositionSummary = j.summary;
+      const dn = DISPOSITIONS.find((d) => d._id === did); S.history.unshift(Object.assign({}, w, { dispositionName: dn ? dn.name : did, terminatedAt: w.terminatedAt || Date.now(), connectedAt: w.assignedAt }));
+      dropWi(w.workitemId); return json(res, 200, Object.assign({}, w)); }
     if ((m = /^\/users\/api\/users\/([^/]+)\/calls$/.exec(path)) && req.method === 'POST') {       // consult call to a user → AG- workitem
       const t = Object.values(USERS).find((x) => x._id === m[1]); if (!t) return json(res, 500, { error: 'no such user' });
       const id = 'AG-' + TAG + (S.seq++); const w = workitem(me, 'voice', { id, direction: 'outbound', name: t.firstName + ' ' + t.lastName, to: t.extension, campaignId: j && j.campaignId, raw: { type: 'AgentCall', clientContext: j && j.clientContext } });

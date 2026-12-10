@@ -334,8 +334,8 @@ async function main() {
     await page.click('.tabs button[data-tab="recent"]');
     const rows = () => page.$$eval('#recentList .recent', (els) => els.map((e) => ({ name: e.querySelector('.nm div').textContent, sub: e.querySelector('.nm div:last-child').textContent, known: e.querySelector('[data-a="contact"]').classList.contains('known'), call: e.querySelector('[data-a="call"]').title })));
     // the known number is named after one CRM lookup; the unknown one keeps its number
-    const r = await waitFor(async () => { const r = await rows(); return r.some((x) => x.name === 'Sam Prospect') ? r : null; }, { what: 'CRM name resolved · rows: ' + JSON.stringify(await rows()) });
-    const sam = r.find((x) => x.name === 'Sam Prospect'), unk = r.find((x) => x.name === '+15550004444');
+    const r = await waitFor(async () => { const r = await rows(); return r.some((x) => x.name === 'Sam Prospect' && x.known && /SMS campaign/.test(x.sub)) ? r : null; }, { what: 'CRM name resolved · rows: ' + JSON.stringify(await rows()) });
+    const sam = r.find((x) => x.name === 'Sam Prospect' && x.known && /SMS campaign/.test(x.sub)), unk = r.find((x) => x.name === '+15550004444');
     expect(sam && sam.known && /SMS campaign/.test(sam.sub) && /\+15550002222/.test(sam.sub), 'named, linked, campaign shown: ' + JSON.stringify(sam));
     expect(unk && !unk.known, 'unknown number stays a number: ' + JSON.stringify(unk));
     expect(/Call back on SMS campaign/.test(sam.call), 'redial tooltip names the campaign');
@@ -425,6 +425,103 @@ async function main() {
     h = await waitFor(async () => { const h = await hits('sms'); return h.some((x) => x.name === 'Bob Baker') ? h : null; }, { what: 'teammate with a mobile in text mode' });
     expect(h.some((x) => x.name === 'Bob Baker' && /\+15550101002/.test(x.sub)) && !h.some((x) => x.name === 'Carol Chen'), 'only textable teammates listed: ' + JSON.stringify(h));
     await page.fill('#smsTo', '');
+    await page.click('.tabs button[data-tab="team"]');
+  });
+
+  await test('my status: the Team tab shows my own status with a picker; choosing one hits /users/api/status and presence follows', async () => {
+    await page.click('.tabs button[data-tab="team"]');
+    const row = await waitFor(() => page.$eval('#me .merow', (e) => ({ text: e.textContent, opts: [...e.querySelectorAll('#meStatus option')].map((o) => o.textContent) })), { what: 'me row' });
+    expect(/Ian Landau/.test(row.text) && /Available/.test(row.text), 'shows me and my status: ' + row.text);
+    expect(row.opts.includes('Available') && row.opts.includes('Lunch') && !row.opts.some((o) => /On Call|Logged out|Wrap/.test(o)), 'agent-selectable statuses only: ' + row.opts);
+    const n = (await log()).length;
+    await page.selectOption('#me #meStatus', 's-lunch');
+    const l = await waitFor(async () => find(await logSince(n), (x) => /^\/users\/api\/status/.test(x.path) && x.method !== 'GET'), { what: 'status request' });
+    expect(l.method === 'POST' && l.path === '/users/api/status' && l.body.statusId === 's-lunch', 'POST /users/api/status {statusId}: ' + JSON.stringify(l.body));
+    await waitFor(() => page.$eval('#me .merow', (e) => /Lunch/.test(e.textContent) && e.querySelector('.dot.dnd')), { what: 'me row shows Lunch (code 3) from the session' });
+    expect(/Status → Lunch/.test(await page.$eval('#ccLog', (e) => e.textContent)), 'logged');
+    await page.selectOption('#me #meStatus', 's-avail');
+    await waitFor(() => page.$eval('#me .merow', (e) => /Available/.test(e.textContent)), { what: 'back to Available' });
+  });
+
+  await test('supervise: a busy teammate\'s dialog shows their engagements and Listen / Whisper / Barge / Stop hit the supervisor endpoints', async () => {
+    const wc = await ctl('workitem', { owner: 'u-carol', type: 'voice', name: 'Carol Caller', from: '+15550003030' });
+    await page.click('#list .person[data-id="u-carol"] .name');
+    await waitFor(() => page.$eval('#pdlg', (d) => d.open), { what: 'person dialog' });
+    expect(await page.$eval('#pdSup', (e) => !e.hidden), 'Supervise section for a teammate on a call');
+    await waitFor(() => page.$eval('#pdSupWis', (e) => /Carol Caller/.test(e.textContent)), { what: 'their engagement from supervisor/users/{id}/workitems' });
+    let n = (await log()).length;
+    await page.click('#pdSup button[data-sup="sup_listen"]');
+    let l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/supervisor/users/u-carol/listen'), { what: 'listen' });
+    expect(l.method === 'POST', 'POST listen');
+    expect((await ctl('state', null, 'GET')).supervising.mode === 'listen', 'tenant now supervising');
+    n = (await log()).length;
+    await page.click('#pdSup button[data-sup="sup_stop"]');
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/supervisor' && x.method === 'DELETE'), { what: 'stop' });
+    await page.evaluate(() => document.querySelector('#pdlg').close());
+    await ctl('workitem/' + wc.workitemId, null, 'DELETE');
+    // not offered for someone who is free
+    await page.click('#list .person[data-id="u-bob"] .name');
+    await waitFor(() => page.$eval('#pdlg', (d) => d.open), { what: 'dialog' });
+    expect(await page.$eval('#pdSup', (e) => e.hidden), 'no Supervise for an available teammate');
+    await page.evaluate(() => document.querySelector('#pdlg').close());
+  });
+
+  await test('right-click "Call … with XTelvoro" dials the selected number; keyboard shortcuts mute/hold the live call', async () => {
+    let n = (await log()).length;
+    await sw.evaluate(() => onMenu({ menuItemId: 'xt-call', selectionText: 'Call me at (555) 000-9090 today' }, { windowId: 1 }));
+    let l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls' && x.method === 'POST'), { what: 'dial from the context menu' });
+    expect(l.body.to === '+15550009090', 'dialed the selected number: ' + JSON.stringify(l.body));
+    await clearIan();
+    await sw.evaluate(() => onMenu({ menuItemId: 'xt-text', selectionText: '555-000-8080' }, { windowId: 1 }));
+    await waitFor(() => page.$eval('#smsTo', (e) => e.value === '+15550008080') , { what: 'text prefilled from the context menu' });
+    await page.fill('#smsTo', '');
+    // shortcuts act on the current account's live voice engagement
+    await ctl('status', { user: 'u-ian', code: -3 });
+    const w = await ctl('workitem', { owner: 'u-ian', type: 'voice', name: 'Pat Customer', from: '+15550001111' });
+    await waitFor(async () => (await wis()).length === 1, { what: 'engagement' });
+    n = (await log()).length;
+    await sw.evaluate(() => onCommand('toggle-mute'));
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls/muteme' && x.method === 'GET'), { what: 'mute via shortcut' });
+    expect(l.headers.deviceid === 'dev-u-ian', 'with the device id');
+    await waitFor(async () => (await wis())[0].acts.includes('Unmute'), { what: 'card swapped to Unmute' });
+    n = (await log()).length;
+    await sw.evaluate(() => onCommand('toggle-hold'));
+    await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/calls/${w.workitemId}/hold`), { what: 'hold via shortcut' });
+    await clearIan(); await ctl('status', { user: 'u-ian', code: 0 });
+    await page.click('.tabs button[data-tab="team"]');
+  });
+
+  await test('a new inbound text raises a notification with Reply; Reply opens that conversation in the Text tab', async () => {
+    await sw.evaluate(() => { globalThis.__notes = []; const orig = chrome.notifications.create.bind(chrome.notifications); globalThis.__origCreate = orig; chrome.notifications.create = (id, opts, cb) => { globalThis.__notes.push({ id, opts }); if (cb) cb(id); return Promise.resolve(id); }; });
+    const sms = await ctl('workitem', { owner: 'u-ian', type: 'sms', name: 'Sam Prospect', from: '+15550002222', messages: [{ textMsg: 'Can you call me back?', fromId: '+15550002222', createdAt: Date.now() }] });
+    const note = await waitFor(() => sw.evaluate(() => (globalThis.__notes || []).find((x) => /^xt-text:/.test(x.id)) || null), { what: 'text notification' });
+    expect(/Text from Sam Prospect/.test(note.opts.title) && /call me back/.test(note.opts.message) && note.opts.buttons[0].title.includes('Reply'), 'notification content: ' + JSON.stringify(note.opts));
+    await sw.evaluate(() => { chrome.notifications.create = globalThis.__origCreate; });
+    // what the Reply button does: the pending hand-off → the panel opens that conversation
+    const acc = (await local('currentAccount')).currentAccount;
+    await page.evaluate((p) => chrome.storage.session.set({ pending: p }), { kind: 'text', account: acc, workitem: sms.workitemId, at: Date.now() });
+    await waitFor(() => page.$eval('.tab[data-tab="text"]', (e) => !e.hidden) , { what: 'Text tab opened' });
+    await waitFor(() => page.$eval('#thread', (e) => /call me back/.test(e.textContent)), { what: 'that conversation shown' });
+    await clearIan();
+    await page.click('.tabs button[data-tab="team"]');
+  });
+
+  await test('Recent can load today\'s calls and texts from the server\'s history (☁), with duration and disposition', async () => {
+    await ctl('history', [
+      { workitemId: 'H-1', channelType: 'voice', type: 'InboundCall', fromAddress: '+15550004545', contact: { firstName: 'Hank', lastName: 'History' }, campaignId: 'c-out', createdAt: Date.now() - 3600000, connectedAt: Date.now() - 3600000, terminatedAt: Date.now() - 3600000 + 125000, dispositionName: 'Resolved' },
+      { workitemId: 'H-2', channelType: 'sms', type: 'OutboundSms', toAddress: '+15550006767', campaignId: 'c-inbox-ian', createdAt: Date.now() - 7200000 },
+    ]);
+    await page.click('.tabs button[data-tab="recent"]');
+    const n = (await log()).length;
+    await page.click('#recentHistory');
+    const l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/analytics/api/v1/types/workitems/history'), { what: 'history request' });
+    expect(l.query.rangeType === 'today' && l.query.q === '*', 'rangeType=today&q=*: ' + JSON.stringify(l.query));
+    const rows = await waitFor(() => page.$$eval('#recentList .recent', (els) => { const r = els.map((e) => ({ name: e.querySelector('.nm div').textContent, sub: e.querySelector('.nm div:last-child').textContent, cloud: !!e.querySelector('.ic.cloud') })); return r.some((x) => x.name === 'Hank History') ? r : null; }), { what: 'server rows' });
+    const h = rows.find((x) => x.name === 'Hank History');
+    expect(h.cloud && /2:05/.test(h.sub) && /Resolved/.test(h.sub) && /Outbound Sales/.test(h.sub), 'history row with duration, disposition, campaign: ' + JSON.stringify(h));
+    expect(rows.some((x) => x.name === '+15550006767' && x.cloud), 'outbound text from history');
+    await page.click('#recentHistory');
+    await waitFor(() => page.$$eval('#recentList .recent', (els) => els.filter((e) => /Hank History/.test(e.textContent)).length === 1), { what: 'no duplicates on reload' });
     await page.click('.tabs button[data-tab="team"]');
   });
 

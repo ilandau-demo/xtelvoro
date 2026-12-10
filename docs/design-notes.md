@@ -1,4 +1,4 @@
-# XTelvoro — design notes (1.2.4, 2026-12-07)
+# XTelvoro — design notes (1.3.0, 2026-12-10)
 
 Chrome/Edge MV3 extension for Nextiva Contact Center / Thrio. Started as the
 "team presence only" sibling of Telvoro with the XSI engine swapped for Thrio;
@@ -120,6 +120,20 @@ every file, manifest.json last, refuses zips that are not flat or not named
 XTelvoro → reads the manifest back → `chrome.runtime.reload()`. Fallback
 without a folder / permission: `download-update` as before. Tested with the
 real release zip into an OPFS directory handle.
+
+## 1.3.0 additions
+`thrio.js`: snapshot `statuses[]` (catalog entries with `presentToAgent !==
+false`, kind 0/3), `supervisorWorkitems(userId)`, `history(rangeType, q)`.
+`background.js`: `set_status*` and `sup_*` action templates; `textCheck()`
+(new inbound text/chat → notification `xt-text:<account>:<workitem>` with a
+Reply button → `session.pending`); context menus `xt-call` / `xt-text`
+(`onMenu`) → `session.pending` + `chrome.sidePanel.open`; `commands`
+(`onCommand`: toggle-mute / toggle-hold / hangup on the current account's live
+voice engagement, then `shortcut-done` to the panel for the optimistic swap);
+`pending-take`, `sup-workitems`, `history` routes. `sidepanel.js`:
+`renderMeRow()` / `setMyStatus()` (tries set_status, set_status_alt,
+set_status_alt2), *Supervise* fieldset in the person dialog, `takePending()`,
+`loadServerHistory()` (Recent ☁).
 
 ## Storage
 - `local.accounts` = `[{id, label, enabled, authHost, username, password,

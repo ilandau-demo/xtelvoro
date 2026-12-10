@@ -13,6 +13,16 @@ const DEFAULT_ACTIONS = {
   record:     { method: 'POST', path: '/users/api/calls/{callId}/record', body: '{}', fallbackMethod: false },
   record_stop:{ method: 'DELETE', path: '/users/api/calls/{callId}/record', body: '', fallbackMethod: false },
   disposition:{ method: 'POST', path: '/users/api/workitems/{workitem}/disposition', body: '{"dispositionId":"{disposition}","id":"{disposition}","mediaType":"{kind}","summary":{summaryJson}}', fallbackMethod: false },
+  // my own ACD status: /users/api/status answers 405 to GET (so it exists for POST/PUT); the body is not documented — three shapes are tried in turn
+  set_status:     { method: 'POST', path: '/users/api/status', body: '{"statusId":"{status}","_id":"{status}","status":"{status}"}', fallbackMethod: false },
+  set_status_alt: { method: 'PUT',  path: '/users/api/status/{status}', body: '{}', fallbackMethod: false },
+  set_status_alt2:{ method: 'POST', path: '/users/api/status/{status}', body: '{}', fallbackMethod: false },
+  // supervisor (documented: Dashboards/User): listen / whisper-coach / barge-join a teammate's calls, stop
+  sup_listen: { method: 'POST', path: '/users/api/supervisor/users/{target}/listen', body: '{}', fallbackMethod: false },
+  sup_coach:  { method: 'POST', path: '/users/api/supervisor/users/{target}/coach', body: '{}', fallbackMethod: false },
+  sup_join:   { method: 'POST', path: '/users/api/supervisor/users/{target}/join', body: '{}', fallbackMethod: false },
+  sup_record: { method: 'POST', path: '/users/api/supervisor/users/{target}/record', body: '{}', fallbackMethod: false },
+  sup_stop:   { method: 'DELETE', path: '/users/api/supervisor', body: '{}', fallbackMethod: false },
   transfer:          { method: 'POST', path: '/users/api/calls/{callId}/usertransfer/{target}', body: '{}' },
   transfer_number:   { method: 'POST', path: '/users/api/calls/{callId}/externaltransfer', body: '{"number":{numberJson},"campaignId":"{campaign}"}', fallbackMethod: false },
   transfer_queue:    { method: 'POST', path: '/users/api/calls/{callId}/queuetransfer/{queue}', body: '{"priority":{priority}}', fallbackMethod: false },
@@ -118,6 +128,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     chrome.storage.session.set({ teams: lastSnaps }).catch(() => {});
     setBadge();
     judgeTransitions(prev, msg.snap);
+    textCheck(prev, msg.snap, id);
     ringCheck(prev, msg.snap);
     return;
   }
@@ -134,6 +145,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === 'refs') { withAccount(msg).then((account) => sendOffscreen({ type: 'refs', account })).then(sendResponse).catch(() => sendResponse(null)); return true; }
   if (msg.type === 'contacts') { withAccount(msg).then((account) => sendOffscreen({ type: 'contacts', account, q: msg.q })).then(sendResponse).catch(() => sendResponse([])); return true; }
+  if (msg.type === 'sup-workitems' || msg.type === 'history') { withAccount(msg).then((account) => sendOffscreen(Object.assign({}, msg, { account }))).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e.message || e) })); return true; }
+  if (msg.type === 'pending-take') { chrome.storage.session.get('pending').then(({ pending }) => { chrome.storage.session.remove('pending'); sendResponse(pending || null); }); return true; }
   if (msg.type === 'contact-get' || msg.type === 'contact-create') { withAccount(msg).then((account) => sendOffscreen(Object.assign({}, msg, { account }))).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e.message || e) })); return true; }
   if (msg.type === 'me-session') { withAccount(msg).then((account) => sendOffscreen({ type: 'me-session', account })).then(sendResponse).catch(() => sendResponse(null)); return true; }
   if (msg.from === 'voice-tab') { voiceTabEvent(msg, _sender); return; }
@@ -221,6 +234,62 @@ async function ringCheck(prev, snap) {
 function notify(title, message, sound) {
   chrome.notifications.create('', { type: 'basic', iconUrl: 'icons/128.png', title, message, silent: !sound, priority: 1 });
 }
+
+// ---- a new inbound text / chat → notification with a Reply button ----
+const TEXT_TYPES = new Set(['sms', 'chat', 'whatsapp', 'social', 'email']);
+const textNotified = new Set();
+async function textCheck(prev, snap, accountId) {
+  if (!snap || !snap.me || !snap.connected || snap.stale) return;
+  const before = new Set(((prev && prev.me && prev.me.workitems) || []).map((w) => w.id));
+  for (const w of snap.me.workitems || []) {
+    if (!TEXT_TYPES.has(w.type) || w.wrapup || w.direction === 'outbound' || before.has(w.id) || textNotified.has(w.id)) continue;
+    textNotified.add(w.id);
+    if (!prev) continue;                                     // first snapshot after a (re)start: nothing is "new"
+    const last = (w.messages || []).slice(-1)[0];
+    const body = last && last.text ? String(last.text).slice(0, 180) : (w.subject || '');
+    chrome.notifications.create('xt-text:' + accountId + ':' + w.id, { type: 'basic', iconUrl: 'icons/128.png', title: `${w.type === 'sms' ? 'Text' : w.type} from ${w.contact || w.number || w.email || 'unknown'}`, message: body || 'New message', priority: 2, buttons: [{ title: 'Reply in XTelvoro' }] }, () => void chrome.runtime.lastError);
+  }
+}
+chrome.notifications.onButtonClicked.addListener((id) => {
+  const m = /^xt-text:([^:]+):(.+)$/.exec(id); if (!m) return;
+  chrome.storage.session.set({ pending: { kind: 'text', account: m[1], workitem: m[2], at: Date.now() } });
+  chrome.notifications.clear(id);
+  chrome.windows.getLastFocused().then((w) => chrome.sidePanel.open({ windowId: w.id })).catch(() => {});
+});
+
+// ---- right-click a phone number on any page → Call / Text with XTelvoro ----
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({ id: 'xt-call', title: 'Call "%s" with XTelvoro', contexts: ['selection'] });
+    chrome.contextMenus.create({ id: 'xt-text', title: 'Text "%s" with XTelvoro', contexts: ['selection'] });
+  });
+});
+function numberFromSelection(sel) {
+  const s = String(sel || '').trim(); const digits = s.replace(/[^\d+]/g, '');
+  if (digits.replace(/\D/g, '').length < 3 || digits.replace(/\D/g, '').length > 15) return null;
+  return digits;
+}
+async function onMenu(info, tab) {
+  const number = numberFromSelection(info.selectionText);
+  if (!number) { notify('XTelvoro', `"${String(info.selectionText || '').slice(0, 40)}" does not look like a phone number`, false); return; }
+  await chrome.storage.session.set({ pending: { kind: info.menuItemId === 'xt-text' ? 'text' : 'call', number, at: Date.now() } });
+  if (tab && tab.windowId != null) await chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+}
+chrome.contextMenus.onClicked.addListener(onMenu);
+
+// ---- keyboard shortcuts (chrome://extensions/shortcuts): act on the current account's live voice engagement ----
+async function onCommand(command) {
+  const id = await currentAccountId(); const snap = lastSnaps[id]; const me = snap && snap.me;
+  const w = me && (me.workitems || []).find((x) => x.type === 'voice' && !x.wrapup && !x.consult);
+  if (!w) { notify('XTelvoro', 'No active call for the shortcut', false); return; }
+  const name = command === 'toggle-mute' ? (w.muted ? 'unmute' : 'mute') : command === 'toggle-hold' ? (w.on_hold ? 'resume' : 'hold') : command === 'hangup' ? 'hangup' : null;
+  if (!name) return;
+  const { callActions } = await chrome.storage.local.get('callActions');
+  const r = await sendOffscreen({ type: 'call-action', account: id, actions: (callActions && Object.keys(callActions).length) ? callActions : DEFAULT_ACTIONS, name, ctx: { workitem: w.id, callId: w.call_id || w.id, deviceId: w.device_id || '', campaign: w.campaign || '' } }).catch((e) => ({ ok: false, error: String(e) }));
+  notify('XTelvoro', `${name[0].toUpperCase() + name.slice(1)} ${r && r.ok ? '✓' : '✗ ' + (r && r.error)}`, false);
+  chrome.runtime.sendMessage({ type: 'shortcut-done', name, account: id, ok: !!(r && r.ok), workitem: w.id }).catch(() => {});
+}
+chrome.commands.onCommand.addListener(onCommand);
 
 // ---- updates: like Telvoro's latest.json source. Chrome cannot replace an
 // unpacked extension by itself, so we check, download the zip and open the

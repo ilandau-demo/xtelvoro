@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.3.0 — 2026-12-10 — status control, supervisor tools, click-to-call, shortcuts, text alerts, server history
+- **Set your own status.** The Team tab starts with your own row (name,
+  status, how long) and a picker of the agent-selectable statuses from the
+  tenant's catalogue (Available and the not-ready reasons). Picking one posts
+  it to the tenant; presence follows on the next poll. The exact body of
+  `/users/api/status` is not documented, so three shapes are tried in turn
+  (`{statusId}` body, `PUT /status/{id}`, `POST /status/{id}`) and each
+  attempt is logged — send the ⚙ log line if your tenant refuses all three.
+- **Supervise a teammate.** Open someone who is on a call: a *Supervise*
+  section lists their engagements (supervisor view) and offers 👂 Listen,
+  🗣 Whisper (coach), ⤵ Barge (join), ⏺ Record and ⏹ Stop — the documented
+  supervisor endpoints; needs supervisor rights on the tenant.
+- **Right-click a phone number on any web page** → *Call "…" with XTelvoro*
+  dials it (on your campaign), *Text "…" with XTelvoro* opens the Text tab
+  with the number. The side panel opens by itself.
+- **Keyboard shortcuts**: Alt+Shift+X opens XTelvoro, Alt+Shift+M mutes /
+  unmutes, Alt+Shift+H holds / resumes the current account's live call; an
+  "End call" command exists with no default key. Change them at
+  `chrome://extensions/shortcuts`.
+- **Incoming texts and chats notify you** with the first message and a
+  *Reply in XTelvoro* button that opens that conversation.
+- **Recent ☁ Load today from the server** pulls today's calls and texts from
+  the Contact Center's history (duration, disposition, campaign) — useful on
+  a fresh machine or after a restart; entries are marked ☁ and de-duplicated.
+- Tests: 33 scenarios.
+
 ## 1.2.9 — 2026-12-07 — call summary viewer and editor
 - **The NCC call summary is shown the way the desktop renders it.** The
   summary arrives as HTML from the desktop's editor; 📝 on the wrap-up card

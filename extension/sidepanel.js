@@ -205,7 +205,7 @@ function showTeam() {
     if (!r) return;
     teams = r.teams || {};
     if (r.current && r.current !== current && acctOf(r.current)) setCurrent(r.current); else snap = teams[current] || null;
-    render(true); loadRefs();
+    render(true); loadRefs(); takePending();
   });
 }
 // ---------- account picker ----------
@@ -364,7 +364,7 @@ function render(force) {
   if (!force && sig === lastSig) { renderFoot(); return; }
   lastSig = sig;
 
-  $('#me').innerHTML = '';
+  renderMeRow();
   const list = $('#list'); list.innerHTML = '';
   const inGroupView = filter.startsWith('g:');
   const pinned = shown.filter((u) => favs[u.id]);
@@ -403,6 +403,29 @@ function render(force) {
   renderFoot();
 }
 
+// ---- my own ACD status (current account) ----
+let statusBusy = false;
+function renderMeRow() {
+  const el = $('#me'); const me0 = snap && snap.me; const sts = (snap && snap.statuses) || [];
+  if (!me0) { el.innerHTML = ''; return; }
+  const cur = me0.raw_status || STATUS_LABEL[me0.status] || me0.status;
+  const curId = sts.find((s) => s.name === me0.raw_status) ? sts.find((s) => s.name === me0.raw_status).id : '';
+  el.innerHTML = `<div class="merow"><span class="dot ${esc(me0.status)}"></span><span class="nm"><div>${esc(me0.name)}${accounts.length > 1 ? ' · ' + esc(acctLabel(current)) : ''}</div><div>${esc(cur)}${me0.last_update ? ' · ' + since(me0.last_update) : ''}${me0.on_call ? ' · on a call' : me0.wrapup ? ' · wrap-up' : ''}</div></span>${sts.length ? `<select id="meStatus" title="Set my status" ${statusBusy ? 'disabled' : ''}><option value="">${esc(curId ? 'Change status…' : 'Set status…')}</option>${sts.map((s) => `<option value="${esc(s.id)}" ${s.id === curId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}</div>`;
+  const sel = el.querySelector('#meStatus');
+  if (sel) sel.addEventListener('change', () => { const s = sts.find((x) => x.id === sel.value); if (s) setMyStatus(s); });
+}
+// the body of /users/api/status is not documented: three shapes are tried until one is accepted
+async function setMyStatus(s) {
+  if (statusBusy) return; statusBusy = true; renderMeRow();
+  let r = null;
+  for (const name of ['set_status', 'set_status_alt', 'set_status_alt2']) {
+    r = await runAction(name, { status: s.id, statusName: s.name }, `Status → ${s.name}${name !== 'set_status' ? ' (' + name + ')' : ''}`, current);
+    if (r && r.ok) break;
+  }
+  statusBusy = false;
+  if (r && r.ok) { showToast(`Status: ${s.name}`); if (snap && snap.me) { snap.me.raw_status = s.name; snap.me.status = Number(s.kind) === 0 ? 'available' : 'dnd'; } lastSig = ''; render(true); }
+  else { showToast('Could not change status: ' + (r && r.error) + ' — see ⚙ log'); renderMeRow(); }
+}
 function renderFoot() {
   const f = $('#foot');
   if (!snap) {
@@ -498,6 +521,23 @@ function openDetails(u) {
   if (accounts.length > 1) $('#pdCall').title = `Uses your ${acctLabel(current)} call`;
   $('#pdCall').hidden = !onCallNow;
   for (const b of d.querySelectorAll('#pdCall button')) b.onclick = () => { d.close(); callAction(b.dataset.act, u); };
+  // supervise: offered when the teammate is busy; their engagements come from the supervisor endpoint
+  const busyNow = ['on-call', 'on-hold', 'dialing', 'ringing'].includes(u.status);
+  $('#pdSup').hidden = !busyNow;
+  if (busyNow) {
+    $('#pdSupWis').textContent = 'Loading their engagements…';
+    chrome.runtime.sendMessage({ type: 'sup-workitems', account: current, user: u.id }).then((r) => {
+      if (!d.open) return;
+      if (!r || !r.ok) { $('#pdSupWis').textContent = 'Their engagements: ' + ((r && r.error) || 'not available') + ' (supervisor rights?)'; return; }
+      $('#pdSupWis').textContent = r.workitems.length ? r.workitems.map((w) => `${w.icon || ''} ${(w.type || '').toUpperCase()} ${w.contact || ''} ${w.number || w.email || ''}${w.on_hold ? ' (on hold)' : ''}${w.campaign ? '' : ''}`.trim()).join(' · ') : 'No active engagements reported';
+    }).catch(() => {});
+    for (const b of d.querySelectorAll('#pdSup button')) b.onclick = async () => {
+      const name = b.dataset.sup;
+      if (name !== 'sup_stop' && !confirm(`${b.textContent.trim()} ${u.name}'s call? Your line rings first.`)) return;
+      const r = await runAction(name, { target: u.id, targetName: u.name }, `${b.textContent.trim()} ${u.name}`, current);
+      showToast(r && r.ok ? `${b.textContent.trim()} ✓` : `${b.textContent.trim()} failed: ${r && r.error}`);
+    };
+  }
   const rule = watch[u.id] || { events: [], once: true, sound: true };
   for (const cb of d.querySelectorAll('input[name=ev]')) cb.checked = rule.events.includes(cb.value);
   d.querySelector('input[name=once]').checked = rule.once !== false;
@@ -525,6 +565,16 @@ function openDetails(u) {
 
 // ---------- tabs ----------
 let tab = sessionStorage.getItem('tab') || 'team';
+// a number from the right-click menu, or a text to reply to from a notification, handed over by the background
+async function takePending() {
+  const p = await chrome.runtime.sendMessage({ type: 'pending-take' }).catch(() => null);
+  if (!p || Date.now() - (p.at || 0) > 120000) return;
+  if (p.kind === 'call' && p.number) { showTab('phone'); $('#dialNum').value = p.number; syncDialHint(); dialNow({ number: p.number, account: current }); }
+  else if (p.kind === 'text' && p.number) { showTab('text'); $('#smsTo').value = normNumber(p.number); $('#smsBody').focus(); }
+  else if (p.kind === 'text' && p.workitem) { if (p.account && acctOf(p.account) && p.account !== current) { await setLocal({ currentAccount: p.account }); setCurrent(p.account); render(true); } selectedWi = p.workitem; showTab('text'); }
+}
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'session' && ch.pending && ch.pending.newValue) takePending(); });
+chrome.runtime.onMessage.addListener((m) => { if (m && m.type === 'shortcut-done' && m.ok) { const patch = { mute: { muted: true }, unmute: { muted: false }, hold: { on_hold: true }, resume: { on_hold: false } }[m.name]; if (patch && m.workitem) { setOverride(m.workitem, patch); lastWiSig = ''; renderCallPanel(); } if (m.name === 'hangup' && m.workitem) { setOverride(m.workitem, { gone: true, unlessWrapup: true }); lastWiSig = ''; renderCallPanel(); } } });
 function showTab(name) {
   tab = name; sessionStorage.setItem('tab', name);
   for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === name);
@@ -1580,10 +1630,11 @@ function renderRecent() {
     if (day !== lastDay) { lastDay = day; el.appendChild(sectionHeader(day)); }
     const d = document.createElement('div'); d.className = 'recent';
     const ic = r.kind === 'sms' ? '💬' : (r.direction === 'inbound' ? '📥' : '📤');
+    const srv = r.server ? '<span class="ic cloud" title="From the server\'s history">☁</span>' : '';
     const known = r.contactId ? { id: r.contactId, name: r.name } : cachedContact(r.number);
     const name = r.name || (known && known.name) || '';
     const rf = r.account && refsBy[r.account] || refs; const camp = r.campaign && (rf.campaigns || []).find((c) => c.id === r.campaign);
-    d.innerHTML = `<span class="ic">${ic}</span><span class="nm"><div>${esc(name || r.number || '?')}</div><div>${esc([accounts.length > 1 && r.account ? acctLabel(r.account) : '', name && r.number ? r.number : '', r.direction, r.channel && r.channel !== 'voice' ? r.channel : '', camp ? camp.name : '', r.text ? '“' + r.text.slice(0, 40) + '”' : '', new Date(r.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })].filter(Boolean).join(' · '))}</div></span>${r.number ? `<button data-a="contact" class="${known ? 'known' : ''}" title="${known ? 'Open contact ' + esc(known.name) : 'Add to contacts'}">👤</button><button data-a="call" title="${camp ? 'Call back on ' + esc(camp.name) : 'Call back'}">📞</button><button data-a="text" title="Text back">💬</button>` : (r.user ? `<button data-a="user">📞</button>` : '')}`;
+    d.innerHTML = `<span class="ic">${ic}</span><span class="nm"><div>${esc(name || r.number || '?')}</div><div>${srv}${esc([accounts.length > 1 && r.account ? acctLabel(r.account) : '', name && r.number ? r.number : '', r.direction, r.channel && r.channel !== 'voice' ? r.channel : '', camp ? camp.name : '', r.duration ? Math.floor(r.duration / 60) + ':' + String(r.duration % 60).padStart(2, '0') : '', r.disposition || '', r.text ? '“' + r.text.slice(0, 40) + '”' : '', new Date(r.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })].filter(Boolean).join(' · '))}</div></span>${r.number ? `<button data-a="contact" class="${known ? 'known' : ''}" title="${known ? 'Open contact ' + esc(known.name) : 'Add to contacts'}">👤</button><button data-a="call" title="${camp ? 'Call back on ' + esc(camp.name) : 'Call back'}">📞</button><button data-a="text" title="Text back">💬</button>` : (r.user ? `<button data-a="user">📞</button>` : '')}`;
     const call = d.querySelector('[data-a=call]'); if (call) call.addEventListener('click', () => { showTab('phone'); dialNow({ number: r.number, campaign: r.kind === 'call' ? r.campaign : null, account: r.account, name, contactId: (known && known.id) || null }); });
     const text = d.querySelector('[data-a=text]'); if (text) text.addEventListener('click', () => { $('#smsTo').value = normNumber(r.number); textBack = { number: normNumber(r.number), campaign: r.kind === 'sms' ? r.campaign : null, account: r.account, name, contactId: (known && known.id) || null }; showTab('text'); $('#smsBody').focus(); });
     const ct = d.querySelector('[data-a=contact]'); if (ct) ct.addEventListener('click', () => { if (known && known.id) openContact(known.id, r.account); else addContactDialog({ phone: r.number, account: r.account, name: r.name }); });
@@ -1630,3 +1681,21 @@ function addContactDialog({ phone, account, name, email }) {
   };
 }
 $('#recentClear').addEventListener('click', async () => { if (confirm('Clear recent?')) { recent = []; await setLocal({ recent: [] }); renderRecent(); } });
+// today's calls/texts from the Contact Center's history store, merged into Recent (marked ☁)
+async function loadServerHistory(range) {
+  const b = $('#recentHistory'); b.disabled = true; const old = b.textContent; b.textContent = 'Loading…';
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'history', account: current, range: range || 'today' }).catch((e) => ({ ok: false, error: String(e) }));
+    if (!r || !r.ok) { showToast('History: ' + (r && r.error)); logAction('Load history', { ok: false, error: r && r.error }); return; }
+    let added = 0;
+    for (const h of r.items) {
+      if (!h.id || recent.some((x) => x.workitem === h.id)) continue;
+      recent.push({ kind: h.type === 'voice' ? 'call' : 'sms', direction: h.direction, number: h.number, name: h.name, contactId: h.contact_id, campaign: h.campaign, workitem: h.id, channel: h.type, account: current, at: h.at || Date.now(), duration: h.duration, disposition: h.disposition, server: true });
+      added++;
+    }
+    recent.sort((a, b) => (b.at || 0) - (a.at || 0)); recent = recent.slice(0, 300);
+    await setLocal({ recent }); renderRecent();
+    showToast(added ? `${added} from the server` : 'Nothing new on the server');
+  } finally { b.disabled = false; b.textContent = old; }
+}
+$('#recentHistory').addEventListener('click', () => loadServerHistory('today'));
