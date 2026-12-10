@@ -64,9 +64,14 @@ The default voice is **Piper**, free and running inside the browser; an
 OpenAI-compatible or ElevenLabs voice can be chosen instead.
 
 **⏱ Scheduled calls & texts** (Phone tab) — numbers, campaign, caller ID,
-hang up after N seconds and disposition, start / every N minutes / cap / end /
-jitter; runs in the background while Chrome is open, with a run log. For
-generating activity in a test tenant.
+hang up after N seconds and disposition, a **TTS script** spoken into the
+call once it connects (blank line = next sentence, `[pause 3]`,
+`[tones 123#]`, `{number}` `{time}` `{date}`) with *End the call when the
+script finishes*, and the timing: a fixed interval (start / every N minutes /
+cap / end / jitter) or **random within a timeframe** (e.g. 100 calls between
+2 and 3 pm, at least 30 s apart). Runs in the background while Chrome is open,
+with a run log; a busy line retries the slot 20 s later. For generating
+activity in a test tenant — keep the agent desktop tab open for scripts.
 
 **Text** — the thread of the selected SMS engagement, reply or start a new
 text (new texts go out on your personal-inbox campaign), customisable quick

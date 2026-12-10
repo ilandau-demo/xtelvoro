@@ -32,6 +32,8 @@ const expect = (cond, msg) => { if (!cond) throw new Error('expected ' + msg); }
 async function log(base) { return (await fetch((base || origin) + '/__test/log')).json(); }
 async function ctl(p, body, method = 'POST', base) { return (await fetch((base || origin) + '/__test/' + p, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json(); }
 async function logSince(n, base) { return (await log(base)).slice(n); }
+const schRow = (page, name) => page.$$eval('#schList .sch', (els, name) => { const e = els.find((x) => x.textContent.includes(name)); return e ? e.textContent : null; }, name);
+const schClick = (page, name, act) => page.$$eval('#schList .sch', (els, [name, act]) => { const e = els.find((x) => x.textContent.includes(name)); if (!e) throw new Error('no row ' + name); e.querySelector(`[data-a="${act}"]`).click(); }, [name, act]);
 const find = (lines, pred) => lines.find(pred);
 const send = (msg) => page.evaluate((m) => chrome.runtime.sendMessage(m), msg);
 const local = (k) => page.evaluate((k) => chrome.storage.local.get(k), k);
@@ -650,6 +652,88 @@ async function main() {
     // the say box has customisable phrase buttons too
     expect((await page.$$('#sayPresets button')).length >= 3, 'phrase buttons');
     await desk.close();
+    await page.click('.tabs button[data-tab="team"]');
+  });
+
+  await test('scheduled call with a TTS script: waits for the connect, speaks each segment into the desktop tab, sends tones, ends the call when the script finishes', async () => {
+    const desk = await context.newPage();
+    await desk.goto(origin + '/desktop');
+    await waitFor(() => desk.evaluate(() => window.__xtelvoroVoice && window.__xtelvoroVoice.hooked >= 1), { what: 'mic hooked by inject.js' });
+    await page.click('.tabs button[data-tab="phone"]');
+    await page.click('#dialSched');
+    await waitFor(() => page.$eval('#schdlg', (d) => d.open), { what: 'schedules dialog' });
+    await page.click('#schNew');
+    expect(await page.$eval('#schScriptBox', (e) => !e.hidden), 'script box shown for calls');
+    await page.selectOption('#schKind', 'sms');
+    expect(await page.$eval('#schScriptBox', (e) => e.hidden), 'script box hidden for texts');
+    await page.selectOption('#schKind', 'call');
+    await page.fill('#schName', 'Script test');
+    await page.fill('#schNumbers', '5550002001');
+    await waitFor(() => page.$$eval('#schCampaign option', (o) => o.length > 1), { what: 'campaigns' });
+    await page.selectOption('#schCampaign', 'c-out');
+    await page.fill('#schScript', 'Hello, this is a test call to {number}.\n\n[pause 1]\n\n[tones 12]\n\nGoodbye at {time}.');
+    await page.fill('#schScriptDelay', '0');
+    expect(await page.$eval('#schEndAfter', (e) => e.checked), 'end-after-script is on by default');
+    await page.fill('#schHang', '0');
+    await page.click('#schSave');
+    const row = await waitFor(() => schRow(page, 'Script test'), { what: 'schedule listed' });
+    expect(/🗣 script → end/.test(row), 'summary shows the script and end-after: ' + row);
+    const n = (await log()).length;
+    await schClick(page, 'Script test', 'run');
+    let l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls' && x.method === 'POST'), { what: 'scheduled dial' });
+    expect(l.body.to === '+15550002001', 'dialed the number');
+    const wi = (await ctl('state', null, 'GET')).workitems.find((w) => w.originalToAddress === '+15550002001');
+    const speech = await waitFor(async () => { const a = (await logSince(n)).filter((x) => x.path === '/v1/audio/speech'); return a.length >= 2 ? a : null; }, { what: async () => 'two spoken segments · run log: ' + await page.$eval('#schLog', (e) => e.textContent.split('\n').slice(0, 6).join(' | ')) + ' · voice-state: ' + JSON.stringify(await send({ type: 'voice-state' })), timeout: 30000 });
+    expect(speech[0].body.input === 'Hello, this is a test call to +15550002001.', 'first segment with {number} filled: ' + speech[0].body.input);
+    expect(/^Goodbye at \d+:\d\d/.test(speech[1].body.input), 'second segment with {time} filled: ' + speech[1].body.input);
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/calls/${wi.workitemId}/dtmf/12`), { what: 'tones sent' });
+    expect(l.headers.deviceid === 'dev-u-ian', 'tones sent with the device id');
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/calls/${wi.workitemId}/hangup`), { what: 'hang-up when the script ends', timeout: 20000 });
+    const after = (await logSince(n)).filter((x) => x.path === '/v1/audio/speech' || /dtmf|hangup/.test(x.path)).map((x) => x.path.replace(/^.*\//, ''));
+    expect(after.join(',') === 'speech,12,speech,hangup', 'speak → tones → speak → hang up, in order: ' + after.join(','));
+    await waitFor(() => page.$eval('#schLog', (e) => /✓ Script test · connect/.test(e.textContent) && /✓ Script test · script .* 2 segments spoken/.test(e.textContent) && /✓ Script test · hangup/.test(e.textContent) ? true : null), { what: async () => 'run log · ' + await page.$eval('#schLog', (e) => e.textContent.split('\n').slice(0, 5).join(' | ')) });
+    expect((await desk.evaluate(() => window.__xtelvoroVoice.plays)) === 2, 'desktop tab played both segments');
+    await schClick(page, 'Script test', 'del');
+    await waitFor(() => page.$eval('#schList', (e) => !/Script test/.test(e.textContent)), { what: 'schedule deleted' });
+    await desk.close();
+    await waitFor(async () => !(await wis()).length, { what: 'line clear', timeout: 15000 });
+  });
+
+  await test('random timeframe mode: N calls planned at random moments inside the window, at least the minimum gap apart', async () => {
+    await page.click('#schNew');
+    await page.fill('#schName', 'Random burst');
+    await page.fill('#schNumbers', '5550003001, 5550003002');
+    await waitFor(() => page.$$eval('#schCampaign option', (o) => o.length > 1), { what: 'campaigns' });
+    await page.selectOption('#schCampaign', 'c-out');
+    await page.fill('#schScript', '');
+    await page.selectOption('#schMode', 'random');
+    expect(await page.$eval('#schRandomRow', (e) => !e.hidden) && await page.$eval('#schIntervalRow', (e) => e.hidden), 'random row swaps in for the interval row');
+    const toLocal = (t) => { const d = new Date(t); const p = (x) => String(x).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
+    const start = Date.now() + 120000, end = start + 3600000;
+    await page.fill('#schStart', toLocal(start)); await page.fill('#schEnd', toLocal(end));
+    await page.fill('#schTotal', '100'); await page.fill('#schGap', '30');
+    await page.click('#schSave');
+    const row = await waitFor(() => schRow(page, 'Random burst'), { what: 'schedule listed' });
+    expect(/random, 100 in .* · 0\/\d+ done · next/.test(row), 'random summary: ' + row);
+    const st = await sw.evaluate(async () => { const { schedules } = await chrome.storage.local.get('schedules'); const s = schedules.find((x) => x.name === 'Random burst'); return { plan: s.plan, next: s.next, alarm: await chrome.alarms.get('sched:' + s.id) }; });
+    const plan = st.plan || [];
+    expect(plan.length >= 90 && plan.length <= 100, 'about 100 slots planned (gap-limited): ' + plan.length);
+    expect(plan.every((t, i) => !i || t >= plan[i - 1] + 30000), 'slots at least 30 s apart');
+    expect(plan[0] >= start - 60000 && plan[plan.length - 1] <= end + 60000, 'slots inside the window');
+    const spread = plan[plan.length - 1] - plan[0];
+    expect(spread > 20 * 60000, 'slots spread across the hour, not bunched: ' + Math.round(spread / 60000) + ' min');
+    expect(st.next === plan[0] && st.alarm && Math.abs(st.alarm.scheduledTime - plan[0]) < 1000, 'first alarm at the first slot');
+    // a manual run does not use up a planned slot
+    const n = (await log()).length;
+    await schClick(page, 'Random burst', 'run');
+    await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls' && x.method === 'POST'), { what: 'manual run dials' });
+    const st2 = await sw.evaluate(async () => { const { schedules } = await chrome.storage.local.get('schedules'); const s = schedules.find((x) => x.name === 'Random burst'); return { planIndex: s.planIndex || 0, next: s.next, runs: s.runs }; });
+    expect(st2.planIndex === 0 && st2.next === plan[0] && st2.runs === 1, 'plan untouched by the manual run: ' + JSON.stringify(st2));
+    await schClick(page, 'Random burst', 'del');
+    await waitFor(() => page.$eval('#schList', (e) => !/Random burst/.test(e.textContent)), { what: 'schedule deleted' });
+    await page.evaluate(() => document.querySelector('#schdlg').close());
+    for (const w of (await ctl('state', null, 'GET')).workitems.filter((w) => w.ownedById === 'u-ian')) await ctl('workitem/' + w.workitemId, null, 'DELETE');
+    await waitFor(async () => !(await wis()).length, { what: 'cleared', timeout: 15000 });
     await page.click('.tabs button[data-tab="team"]');
   });
 

@@ -1588,8 +1588,10 @@ async function renderSchedules() {
   const el = $('#schList'); el.innerHTML = schedules.length ? '' : '<div class="muted small">No schedules yet.</div>';
   for (const s of schedules) {
     const row = document.createElement('div'); row.className = 'sch';
-    const plan = s.every ? `every ${s.every} min` : 'once'; const cap = s.count ? ` · ${s.runs || 0}/${s.count} runs` : (s.runs ? ` · ${s.runs} runs` : '');
-    row.innerHTML = `<label title="Enabled"><input type="checkbox" data-a="en" ${s.enabled ? 'checked' : ''}></label><span class="nm"><div>${esc(s.name || '(unnamed)')} <span class="muted">· ${s.kind === 'sms' ? '💬 text' : '📞 call'}${accounts.length > 1 ? ' · ' + esc(acctLabel(s.account)) : ''}</span></div><div>${esc((s.numbers || []).length)} number${(s.numbers || []).length === 1 ? '' : 's'} · ${plan}${cap}${s.enabled && s.next ? ' · next ' + fmtWhen(s.next) : s.note ? ' · ' + esc(s.note) : ''}${s.lastResult ? ' · last ' + esc(s.lastResult) : ''}</div></span><button type="button" data-a="run" title="Run one now">▶</button><button type="button" data-a="edit">Edit</button><button type="button" data-a="del" class="danger" title="Delete">✕</button>`;
+    const plan = s.mode === 'random' ? `random, ${s.total || 0} in ${fmtWhen(s.start ? Date.parse(s.start) : 0)}–${s.end ? new Date(s.end).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '?'}` : (s.every ? `every ${s.every} min` : 'once');
+    const cap = s.mode === 'random' ? ` · ${s.runs || 0}/${(s.plan || []).length || s.total || 0} done` : (s.count ? ` · ${s.runs || 0}/${s.count} runs` : (s.runs ? ` · ${s.runs} runs` : ''));
+    const scr = s.kind !== 'sms' && String(s.script || '').trim() ? ` · 🗣 script${s.endAfterScript ? ' → end' : ''}` : '';
+    row.innerHTML = `<label title="Enabled"><input type="checkbox" data-a="en" ${s.enabled ? 'checked' : ''}></label><span class="nm"><div>${esc(s.name || '(unnamed)')} <span class="muted">· ${s.kind === 'sms' ? '💬 text' : '📞 call'}${scr}${accounts.length > 1 ? ' · ' + esc(acctLabel(s.account)) : ''}</span></div><div>${esc((s.numbers || []).length)} number${(s.numbers || []).length === 1 ? '' : 's'} · ${esc(plan)}${cap}${s.enabled && s.next ? ' · next ' + fmtWhen(s.next) : s.note ? ' · ' + esc(s.note) : ''}${s.lastResult ? ' · last ' + esc(s.lastResult) : ''}</div></span><button type="button" data-a="run" title="Run one now">▶</button><button type="button" data-a="edit">Edit</button><button type="button" data-a="del" class="danger" title="Delete">✕</button>`;
     row.querySelector('[data-a=en]').addEventListener('change', async (e) => { s.enabled = e.target.checked; s.next = null; if (s.enabled) { s.note = ''; if (s.count && s.runs >= s.count) s.runs = 0; } await setLocal({ schedules }); await renderSchedules(); });
     row.querySelector('[data-a=run]').addEventListener('click', async () => { const r = await chrome.runtime.sendMessage({ type: 'sched-run', id: s.id }).catch((e) => ({ ok: false, error: String(e) })); showToast(r && r.ok ? `${s.kind === 'sms' ? 'Texted' : 'Called'} ${r.number}` : 'Run failed: ' + (r && r.error)); await renderSchedules(); renderSchedLog(); });
     row.querySelector('[data-a=edit]').addEventListener('click', () => editSchedule(s));
@@ -1598,11 +1600,13 @@ async function renderSchedules() {
   }
 }
 async function editSchedule(s) {
-  s = s || { id: 's' + Date.now().toString(36), name: '', enabled: true, account: $('#schAccount').value || current, kind: 'call', numbers: [], rotate: true, campaign: '', fromOption: 1, message: '', hangupAfter: 0, disposition: '', start: '', every: 0, count: 0, end: '', jitter: 0, runs: 0 };
+  s = s || { id: 's' + Date.now().toString(36), name: '', enabled: true, account: $('#schAccount').value || current, kind: 'call', numbers: [], rotate: true, campaign: '', fromOption: 1, message: '', script: '', scriptDelay: 2, endAfterScript: true, hangupAfter: 0, disposition: '', mode: 'interval', start: '', every: 0, count: 0, end: '', jitter: 0, total: 100, minGap: 30, runs: 0 };
   $('#schEditorTitle').textContent = s.name ? `Edit · ${s.name}` : 'New schedule';
   $('#schId').value = s.id; $('#schName').value = s.name; $('#schAccount').value = s.account || current; $('#schKind').value = s.kind;
   $('#schNumbers').value = (s.numbers || []).join('\n'); $('#schFrom').value = String(s.fromOption || 1); $('#schMessage').value = s.message || '';
   $('#schHang').value = s.hangupAfter || 0; $('#schStart').value = toLocalInput(s.start ? Date.parse(s.start) : Date.now() + 60000); $('#schEvery').value = s.every || 0; $('#schCount').value = s.count || 0; $('#schEnd').value = s.end ? toLocalInput(Date.parse(s.end)) : ''; $('#schJitter').value = s.jitter || 0;
+  $('#schScript').value = s.script || ''; $('#schScriptDelay').value = s.scriptDelay == null ? 2 : s.scriptDelay; $('#schEndAfter').checked = s.endAfterScript !== false;
+  $('#schMode').value = s.mode || 'interval'; $('#schTotal').value = s.total || 100; $('#schGap').value = s.minGap || 30; syncSchedMode();
   await fillSchedRefs(s.account || current, s.campaign, s.disposition);
   syncSchedKind();
   $('#schEditor').hidden = false; $('#schEditor').open = true; $('#schName').focus();
@@ -1614,8 +1618,10 @@ async function fillSchedRefs(accountId, campaign, dispo) {
   $('#schDispo').innerHTML = '<option value="">none</option>' + (r.dispositions || []).map((d) => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('');
   $('#schDispo').value = dispo || '';
 }
-function syncSchedKind() { const sms = $('#schKind').value === 'sms'; $('#schMsgRow').hidden = !sms; $('#schCallRow').hidden = sms; }
+function syncSchedKind() { const sms = $('#schKind').value === 'sms'; $('#schMsgRow').hidden = !sms; $('#schCallRow').hidden = sms; $('#schScriptBox').hidden = sms; }
+function syncSchedMode() { const rnd = $('#schMode').value === 'random'; $('#schRandomRow').hidden = !rnd; $('#schIntervalRow').hidden = rnd; if (rnd && !$('#schEnd').value) $('#schEnd').value = toLocalInput(Date.now() + 3600000 + 60000); }
 $('#schKind').addEventListener('change', syncSchedKind);
+$('#schMode').addEventListener('change', syncSchedMode);
 $('#schAccount').addEventListener('change', () => fillSchedRefs($('#schAccount').value, $('#schCampaign').value, $('#schDispo').value));
 $('#schNew').addEventListener('click', () => editSchedule(null));
 $('#schCancel').addEventListener('click', () => { $('#schEditor').hidden = true; });
@@ -1627,16 +1633,20 @@ $('#schSave').addEventListener('click', async () => {
   const s = Object.assign({}, prev, {
     id, name: $('#schName').value.trim() || `${$('#schKind').value === 'sms' ? 'Texts' : 'Calls'} to ${numbers[0]}`, enabled: prev.enabled !== false, account: $('#schAccount').value, kind: $('#schKind').value, numbers, rotate: true,
     campaign: $('#schCampaign').value, fromOption: Number($('#schFrom').value) || 1, message: $('#schMessage').value, hangupAfter: Number($('#schHang').value) || 0, disposition: $('#schDispo').value,
+    script: $('#schScript').value, scriptDelay: Number($('#schScriptDelay').value) || 0, endAfterScript: $('#schEndAfter').checked,
+    mode: $('#schMode').value, total: Number($('#schTotal').value) || 1, minGap: Number($('#schGap').value) || 30,
     start: $('#schStart').value ? new Date($('#schStart').value).toISOString() : '', every: Number($('#schEvery').value) || 0, count: Number($('#schCount').value) || 0, end: $('#schEnd').value ? new Date($('#schEnd').value).toISOString() : '', jitter: Number($('#schJitter').value) || 0,
-    runs: prev.runs || 0, note: '', next: null,
+    runs: prev.runs || 0, note: '', next: null, plan: null, planIndex: 0,
   });
   if (s.kind === 'sms' && !s.message.trim()) { showToast('Enter the text message'); return; }
+  if (s.mode === 'random' && (!s.start || !s.end || Date.parse(s.end) <= Date.parse(s.start))) { showToast('Random timing needs a Start and a later End'); return; }
+  if (s.mode === 'random') s.runs = 0;                      // a new plan starts counting afresh
   schedules = schedules.some((x) => x.id === id) ? schedules.map((x) => x.id === id ? s : x) : schedules.concat([s]);
   await setLocal({ schedules }); $('#schEditor').hidden = true; await renderSchedules(); showToast('Schedule saved');
 });
 async function renderSchedLog() {
   const { schedRuns = [] } = await getLocal('schedRuns');
-  $('#schLog').textContent = schedRuns.slice(0, 40).map((r) => `${new Date(r.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })} ${r.ok ? '✓' : '✗'} ${r.name || r.schedule || ''} · ${r.kind}${r.number ? ' ' + r.number : ''}${r.workitem ? ' · ' + r.workitem : ''}${r.error ? ' · ' + r.error : ''}`).join('\n') || '(no runs yet)';
+  $('#schLog').textContent = schedRuns.slice(0, 60).map((r) => `${new Date(r.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })} ${r.ok ? '✓' : '✗'} ${r.name || r.schedule || ''} · ${r.kind}${r.number ? ' ' + r.number : ''}${r.workitem ? ' · ' + r.workitem : ''}${r.note ? ' · ' + r.note : ''}${r.error ? ' · ' + r.error : ''}`).join('\n') || '(no runs yet)';
 }
 $('#schLogCopy').addEventListener('click', () => navigator.clipboard.writeText($('#schLog').textContent).then(() => showToast('Run log copied')));
 $('#schLogClear').addEventListener('click', async () => { await setLocal({ schedRuns: [] }); renderSchedLog(); });

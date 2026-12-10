@@ -1,5 +1,5 @@
 {
-  "version": "1.4.0",
-  "zip": "https://raw.githubusercontent.com/ilandau-demo/xtelvoro/main/releases/1.4.0/XTelvoro-Browser-Extension-1.4.0.zip",
-  "notes": "scheduled calls and texts \u2014 details in CHANGELOG.md"
+  "version": "1.5.0",
+  "zip": "https://raw.githubusercontent.com/ilandau-demo/xtelvoro/main/releases/1.5.0/XTelvoro-Browser-Extension-1.5.0.zip",
+  "notes": "TTS scripts and random timeframes for scheduled calls \u2014 details in CHANGELOG.md"
 }

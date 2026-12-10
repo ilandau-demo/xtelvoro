@@ -162,6 +162,7 @@
         mine: !!(m.type && /agent|user/i.test(String(m.type))) || (m.fromId && w.agentUsername && String(m.fromId) === String(w.agentUsername)) || m.direction === 'outbound',
       })) : [],
       device_id: w.deviceId || null, device_type: w.deviceType || null, tracking_id: w.userActiveCallTrackingId || null,
+      connected: w.connectedAt || w.answeredAt || null,
     };
   }
   // one shape for a CRM contact wherever it comes from (search, get, create, a workitem's contact)

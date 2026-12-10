@@ -1,4 +1,4 @@
-# XTelvoro — design notes (1.4.0, 2026-12-10)
+# XTelvoro — design notes (1.5.0, 2026-12-10)
 
 Chrome/Edge MV3 extension for Nextiva Contact Center / Thrio. Started as the
 "team presence only" sibling of Telvoro with the XSI engine swapped for Thrio;
@@ -135,16 +135,29 @@ voice engagement, then `shortcut-done` to the panel for the optimistic swap);
 set_status_alt2), *Supervise* fieldset in the person dialog, `takePending()`,
 `loadServerHistory()` (Recent ☁).
 
-## Scheduler (1.4.0)
+## Scheduler (1.4.0, scripts + random mode 1.5.0)
 `background.js`: `storage.local.schedules[]` (`id, name, enabled, account,
 kind, numbers[], rotate, campaign, fromOption, message, hangupAfter,
-disposition, start, every, count, end, jitter, runs, next, cursor, last,
-lastResult, note`), `planSchedules()` (one `sched:<id>` alarm per enabled
-schedule; keeps a planned `next` so jitter does not drift; a `next` more than
-a minute in the past → runs now), `runSchedule(id)` (dial / sms through the
-account's engine; `hangupAfter` → `setTimeout` ≤ 25 s else `schedHang:` alarm;
-`finishScheduledCall()` hangs up, waits 4 s, dispositions), `logRun()` →
-`storage.local.schedRuns` (300). Messages `sched-plan`, `sched-run`.
+disposition, script, scriptDelay, endAfterScript, connectWait, mode
+(interval|random), start, every, count, end, jitter, total, minGap, plan[],
+planIndex, runs, next, cursor, last, lastResult, note`), `planSchedules()`
+(one `sched:<id>` alarm per enabled schedule; keeps a planned `next` so
+jitter does not drift; a `next` more than a minute in the past → runs now;
+random mode: `generatePlan()` draws `total` uniform times in [start, end],
+sorts, pushes each to ≥ `minGap` after the previous, drops what falls past
+`end`; `nextRunFor()` skips slots missed by > 15 min), `runSchedule(id, why)`
+(busy check — `me.on_call` or a live workitem → `next = now + 20 s`, logged
+"line busy"; dial / sms through the account's engine; `hangupAfter` →
+`setTimeout` ≤ 25 s else `schedHang:` alarm; `finishScheduledCall()` hangs
+up, waits 4 s, dispositions, marks `finishedRuns`), `runScript()`
+(`parseScript()` → segments `{text}|{pause}|{tones}`; `waitConnected()` polls
+`lastSnaps` for `connected` / a live state up to `connectWait` (45 s);
+`voiceSay()` per segment then `waitVoiceDone(id)` — `voiceWaiters` resolved
+by the tab's `xt-voice-done`; tones via the `dtmf` action; stops when the
+workitem goes to wrap-up / disappears; `endAfterScript` → 800 ms →
+`finishScheduledCall()`), `logRun()` → `storage.local.schedRuns` (300).
+Messages `sched-plan`, `sched-run`. Snapshot workitems carry `connected`
+(`connectedAt || answeredAt`).
 `sidepanel.js`: `#schdlg` list / editor / run log; install page
 (`install.html` + `installer.js`) because the side panel has no folder picker.
 

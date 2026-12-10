@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.5.0 — 2026-12-10 — TTS scripts and random timeframes for scheduled calls
+- **TTS script on a scheduled call.** The schedule editor has a script box:
+  once the call connects, XTelvoro speaks it into the call through your agent
+  desktop tab, the same way as *Speak into the call*. A blank line starts the
+  next sentence, `[pause 3]` waits, `[tones 123#]` sends keypad tones, and
+  `{number}`, `{time}` and `{date}` are filled in. *Wait N s after connect
+  before speaking* (default 2), and **End the call when the script finishes**
+  (on by default) hangs up — and dispositions, if one is chosen — right after
+  the last sentence. *Hang up after N s* still works as a safety limit; a call
+  the far end ends mid-script stops the script. The run log gains *connect*
+  and *script* lines ("2 segments spoken", or why it stopped).
+- **Random timeframe.** *Timing → Random within a timeframe*: a Start, an
+  End, how many calls to place between them (e.g. 100 in an hour) and the
+  minimum gap between two. The moments are drawn at random across the window
+  once, and the list shows `0/100 done · next …`. A slot missed by more than
+  15 minutes (Chrome was closed) is skipped rather than fired late.
+- A scheduled call that finds your line busy (a previous scheduled call still
+  running, or a real one) retries that slot 20 s later instead of stacking a
+  second call; ▶ *Run one now* in random mode does not use up a planned slot.
+- Tests: 37 scenarios.
+
 ## 1.4.0 — 2026-12-10 — scheduled calls and texts
 - **⏱ on the Phone tab → Scheduled calls & texts.** A schedule names the
   account, call or text, a list of numbers (rotated through), the campaign

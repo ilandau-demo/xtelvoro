@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "XTelvoro",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "XTelvoro: team presence, calling, texting, call control and a spoken voice for Nextiva Contact Center (Thrio) \u2014 in the browser side panel.",
   "minimum_chrome_version": "116",
   "permissions": [

@@ -64,8 +64,25 @@ chrome.runtime.onStartup.addListener(() => planSchedules());
 const SCHED_MAX_RUNS = 300;
 async function getSchedules() { const { schedules = [] } = await chrome.storage.local.get('schedules'); return Array.isArray(schedules) ? schedules : []; }
 async function saveSchedules(list) { await chrome.storage.local.set({ schedules: list }); }
+// random mode: N runs at random times inside [start, end], at least minGap seconds apart, planned once
+function generatePlan(s) {
+  const start = s.start ? Date.parse(s.start) : Date.now(), end = s.end ? Date.parse(s.end) : start + 3600000;
+  const n = Math.max(1, Math.min(5000, Number(s.total) || 1)), gap = Math.max(5, Number(s.minGap) || 30) * 1000;
+  const times = Array.from({ length: n }, () => start + Math.random() * Math.max(0, end - start)).sort((a, b) => a - b);
+  for (let i = 1; i < times.length; i++) if (times[i] < times[i - 1] + gap) times[i] = times[i - 1] + gap;
+  return times.filter((t) => t <= end);
+}
 function nextRunFor(s, from) {
   if (!s.enabled) return null;
+  if (s.mode === 'random') {
+    if (!Array.isArray(s.plan) || !s.plan.length) { s.plan = generatePlan(s); s.planIndex = 0; }
+    const end = s.end ? Date.parse(s.end) : Infinity;
+    let i = s.planIndex || 0;
+    while (i < s.plan.length && s.plan[i] < from - 15 * 60000) i++;       // slots missed by more than 15 min are dropped
+    s.planIndex = i;
+    if (i >= s.plan.length || s.plan[i] > end) return null;
+    return Math.max(s.plan[i], from);
+  }
   const start = s.start ? Date.parse(s.start) : from;
   const every = Math.max(0, Number(s.every) || 0) * 60000;
   const end = s.end ? Date.parse(s.end) : Infinity;
@@ -85,7 +102,7 @@ async function planSchedules() {
   for (const s of list) {
     // keep a planned time (it may carry jitter); recompute when missing, disabled, or long past (missed while Chrome was closed → runs now)
     let next = s.enabled ? (s.next || null) : null;
-    if (s.enabled && (next == null || next < now - 60000)) next = nextRunFor(s, now);
+    if (s.enabled && (next == null || next < now - (s.mode === 'random' ? 15 * 60000 : 60000))) next = nextRunFor(s, now);
     if (next !== (s.next || null)) { s.next = next; changed = true; }
     if (s.enabled && next == null && s.runs) { s.enabled = false; s.note = 'finished'; changed = true; }
     if (next != null) chrome.alarms.create('sched:' + s.id, { when: next }); else chrome.alarms.clear('sched:' + s.id);
@@ -105,10 +122,17 @@ async function runSchedule(id, why) {
   if (!s) return { ok: false, error: 'schedule not found' };
   const numbers = (s.numbers || []).filter(Boolean);
   if (!numbers.length) { await logRun({ schedule: s.id, name: s.name, kind: s.kind, ok: false, error: 'no numbers' }); return { ok: false, error: 'no numbers' }; }
+  const account = s.account; const snap = lastSnaps[account]; const me = snap && snap.me;
+  // my line is busy (a scheduled call still running, or a real one): try this slot again in 20 s instead of stacking calls
+  if (s.kind !== 'sms' && s.waitIfBusy !== false && why !== 'manual' && me && (me.on_call || (me.workitems || []).some((w) => !w.wrapup))) {
+    s.next = Date.now() + 20000; s.lastResult = 'busy — retrying'; await saveSchedules(list.map((x) => x.id === s.id ? s : x));
+    await logRun({ schedule: s.id, name: s.name, kind: s.kind, ok: true, note: 'line busy, slot retried in 20 s', why });
+    chrome.alarms.create('sched:' + s.id, { when: s.next }); return { ok: false, error: 'busy, retrying' };
+  }
   const i = s.rotate === false ? 0 : (s.cursor || 0) % numbers.length;
   const number = numbers[i];
   s.cursor = (i + 1) % numbers.length; s.runs = (s.runs || 0) + 1; s.last = Date.now(); s.next = null;
-  const account = s.account; const snap = lastSnaps[account]; const me = snap && snap.me;
+  if (s.mode === 'random' && why !== 'manual') s.planIndex = (s.planIndex || 0) + 1;   // a manual run does not use up a planned slot
   const campaign = s.campaign || (me && (s.kind === 'sms' ? (me.inbox_campaign || me.default_campaign) : me.default_campaign)) || '';
   const ctx = { number, campaign, fromOption: Number(s.fromOption) || 1, message: s.message || '' };
   const r = await sendOffscreen({ type: 'call-action', account, actions: await actionsMap(), name: s.kind === 'sms' ? 'sms' : 'dial', ctx }).catch((e) => ({ ok: false, error: String(e) }));
@@ -117,20 +141,72 @@ async function runSchedule(id, why) {
   s.lastResult = r && r.ok ? 'ok' : ('failed: ' + ((r && (r.error || 'HTTP ' + r.status)) || '?'));
   await logRun({ run: runId, schedule: s.id, name: s.name, kind: s.kind, number, campaign, ok: !!(r && r.ok), status: r && r.status, error: r && !r.ok ? (r.error || 'HTTP ' + r.status + (r.body ? ' ' + String(r.body).slice(0, 120) : '')) : null, workitem: wi, why });
   await saveSchedules(list.map((x) => x.id === s.id ? s : x));
-  if (r && r.ok && s.kind !== 'sms' && wi && (Number(s.hangupAfter) > 0 || s.disposition)) {
-    pendingHangups.set(runId, { account, workitem: wi, disposition: s.disposition || '', name: s.name, hangup: Number(s.hangupAfter) > 0 });
-    const secs = Math.max(1, Number(s.hangupAfter) || 1);
-    if (secs <= 25) setTimeout(() => finishScheduledCall(runId), secs * 1000); else chrome.alarms.create('schedHang:' + runId, { when: Date.now() + secs * 1000 });
+  const script = s.kind !== 'sms' && String(s.script || '').trim();
+  if (r && r.ok && s.kind !== 'sms' && wi && (Number(s.hangupAfter) > 0 || s.disposition || (script && s.endAfterScript))) {
+    pendingHangups.set(runId, { account, workitem: wi, disposition: s.disposition || '', name: s.name, hangup: Number(s.hangupAfter) > 0 || !!(script && s.endAfterScript) });
     await chrome.storage.session.set({ ['hang:' + runId]: pendingHangups.get(runId) });
+    if (Number(s.hangupAfter) > 0) {
+      const secs = Math.max(1, Number(s.hangupAfter));
+      if (secs <= 25) setTimeout(() => finishScheduledCall(runId), secs * 1000); else chrome.alarms.create('schedHang:' + runId, { when: Date.now() + secs * 1000 });
+    }
   }
+  if (r && r.ok && wi && script) runScript(runId, s, wi, account, number).catch((e) => logRun({ run: runId, name: s.name, kind: 'script', ok: false, error: String(e.message || e) }));
   await planSchedules();
   return { ok: !!(r && r.ok), number, workitem: wi, error: r && !r.ok ? (r.error || 'HTTP ' + r.status) : null };
+}
+// ---- TTS script for a scheduled call: spoken into the call once it connects ----
+// Blank line = next sentence (short pause); [pause N] waits N s; [tones 123#] sends keypad tones;
+// {number} {name} {time} {date} are filled in. Needs the agent desktop tab open with the mic hooked.
+function parseScript(text, vars) {
+  const filled = String(text || '').replace(/\{(number|name|time|date)\}/g, (_, k) => vars[k] || '');
+  return filled.split(/\n\s*\n/).map((seg) => seg.trim()).filter(Boolean).map((seg) => {
+    let m;
+    if ((m = /^\[pause\s+(\d+(?:\.\d+)?)\]$/i.exec(seg))) return { pause: Number(m[1]) };
+    if ((m = /^\[tones?\s+([0-9#*wW]+)\]$/i.exec(seg))) return { tones: m[1] };
+    return { text: seg.replace(/\s*\n\s*/g, ' ') };
+  });
+}
+const LIVE_STATES = /active|connect|talk|bridged|answered|inprogress/i;
+const myWorkitem = (account, wi) => { const me = lastSnaps[account] && lastSnaps[account].me; return (me && (me.workitems || []).find((x) => x.id === wi || x.call_id === wi)) || null; };
+async function waitConnected(account, wi, ms) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const w = myWorkitem(account, wi);
+    if (w && w.wrapup) return 'ended';
+    if (w && (w.connected || LIVE_STATES.test(w.state || '') || (w.on_hold === false && !/ring|dial|offer|alert|init|queue/i.test(w.state || '')))) return 'connected';
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return 'timeout';
+}
+const finishedRuns = new Set();        // runIds whose call was already ended (safety hang-up fired, or the far end hung up)
+async function runScript(runId, s, wi, account, number) {
+  const segs = parseScript(s.script, { number, name: '', time: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), date: new Date().toLocaleDateString() });
+  const state = await waitConnected(account, wi, Math.max(10, Number(s.connectWait) || 45) * 1000);
+  await logRun({ run: runId, name: s.name, kind: 'connect', workitem: wi, ok: state === 'connected', error: state === 'connected' ? null : 'call not connected (' + state + ')' });
+  if (state !== 'connected') { if (s.endAfterScript) await finishScheduledCall(runId); return; }
+  await new Promise((r) => setTimeout(r, Math.max(0, s.scriptDelay == null || s.scriptDelay === '' ? 2 : Number(s.scriptDelay)) * 1000));
+  const actions = await actionsMap(); let spoken = 0, failed = null;
+  const dev = (myWorkitem(account, wi) || {}).device_id || '';
+  for (const seg of segs) {
+    const w = myWorkitem(account, wi);
+    if (finishedRuns.has(runId) || !w || w.wrapup) { failed = 'call ended before the script finished'; break; }
+    if (seg.pause) { await new Promise((r) => setTimeout(r, seg.pause * 1000)); continue; }
+    if (seg.tones) { const r = await sendOffscreen({ type: 'call-action', account, actions, name: 'dtmf', ctx: { workitem: wi, callId: wi, digits: seg.tones, deviceId: dev } }).catch((e) => ({ ok: false, error: String(e) })); if (!r || !r.ok) { failed = 'tones ' + seg.tones + ': ' + (r && (r.error || 'HTTP ' + r.status)); break; } continue; }
+    const r = await voiceSay({ text: seg.text, account });
+    if (!r || !r.ok) { failed = r && r.error || 'speak failed'; break; }
+    const done = await waitVoiceDone(r.id, 90000);
+    if (done.error) { failed = 'playback: ' + done.error; break; }
+    spoken++;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  await logRun({ run: runId, name: s.name, kind: 'script', workitem: wi, ok: !failed, error: failed, note: `${spoken} segment${spoken === 1 ? '' : 's'} spoken` });
+  if (s.endAfterScript) { await new Promise((r) => setTimeout(r, 800)); await finishScheduledCall(runId); }
 }
 async function finishScheduledCall(runId) {
   let p = pendingHangups.get(runId);
   if (!p) { const got = await chrome.storage.session.get('hang:' + runId); p = got['hang:' + runId]; }
   if (!p) return;
-  pendingHangups.delete(runId); chrome.storage.session.remove('hang:' + runId);
+  pendingHangups.delete(runId); chrome.storage.session.remove('hang:' + runId); finishedRuns.add(runId);
   const actions = await actionsMap();
   const ctx = { workitem: p.workitem, callId: p.workitem, deviceId: (lastSnaps[p.account] && lastSnaps[p.account].me && (lastSnaps[p.account].me.workitems || []).find((w) => w.id === p.workitem) || {}).device_id || '' };
   if (p.hangup) {
@@ -482,7 +558,10 @@ function voiceTabEvent(m, sender) {
   const cur = voiceTabs.get(sender.tab.id) || {};
   voiceTabs.set(sender.tab.id, Object.assign(cur, { at: Date.now(), url: sender.tab.url || cur.url, hooked: m.hooked != null ? m.hooked : cur.hooked || 0, via: m.via || cur.via || null }));
   if (m.type === 'xt-voice-started' || m.type === 'xt-voice-done') chrome.runtime.sendMessage({ type: 'voice-event', event: m }).catch(() => {});
+  if (m.type === 'xt-voice-done' && m.id && voiceWaiters.has(m.id)) { voiceWaiters.get(m.id)(m); voiceWaiters.delete(m.id); }
 }
+const voiceWaiters = new Map();   // say id -> resolve(doneEvent): lets the scheduler wait for playback to finish
+function waitVoiceDone(id, ms) { return new Promise((res) => { const t = setTimeout(() => { voiceWaiters.delete(id); res({ timeout: true }); }, ms); voiceWaiters.set(id, (ev) => { clearTimeout(t); res(ev); }); }); }
 // ---- which agent desktop an account uses ----
 // next.nextiva.io login → the NEXT app (next.nextiva.io); nextiva.thrio.io
 // login → the NCC app (nextiva.thrio.io, its API at api.thrio.io). Any other
