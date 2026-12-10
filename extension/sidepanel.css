@@ -210,6 +210,11 @@ body.oncall .person .callbtn, body.oncall .person .ic small { display: none; }
 
 .recent button[data-a="contact"].known { color: var(--accent); }
 .wi .wbody .who .ct { font-size: 11px; color: var(--accent); margin-left: 4px; cursor: pointer; }
+/* scheduled calls */
+.sch { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; margin: 4px 0; }
+.sch .nm { flex: 1; min-width: 0; font-size: 12px; } .sch .nm div:last-child { color: var(--muted); font-size: 11px; }
+.sch button { padding: 2px 7px; }
+#schLog { max-height: 180px; overflow: auto; font-size: 11px; white-space: pre-wrap; }
 /* my own status row at the top of the Team tab */
 .merow { display: flex; align-items: center; gap: 8px; padding: 6px 8px; margin: 2px 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .merow .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }

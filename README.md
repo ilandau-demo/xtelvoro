@@ -63,6 +63,11 @@ account logs in to.
 The default voice is **Piper**, free and running inside the browser; an
 OpenAI-compatible or ElevenLabs voice can be chosen instead.
 
+**⏱ Scheduled calls & texts** (Phone tab) — numbers, campaign, caller ID,
+hang up after N seconds and disposition, start / every N minutes / cap / end /
+jitter; runs in the background while Chrome is open, with a run log. For
+generating activity in a test tenant.
+
 **Text** — the thread of the selected SMS engagement, reply or start a new
 text (new texts go out on your personal-inbox campaign), customisable quick
 texts with `{name}`, `{me}` and `{number}` placeholders.

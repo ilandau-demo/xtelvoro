@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.0 — 2026-12-10 — scheduled calls and texts
+- **⏱ on the Phone tab → Scheduled calls & texts.** A schedule names the
+  account, call or text, a list of numbers (rotated through), the campaign
+  and caller ID, a text message (with `{number}`), *hang up after N seconds*
+  and *then disposition …* for calls, a start time, *every N minutes* (or
+  once), a cap on runs, an end time and random jitter. Schedules run from the
+  background on Chrome alarms while Chrome is open — the side panel can be
+  closed — and switch themselves off when done; a missed slot (Chrome was
+  closed) runs as soon as it starts again. ▶ runs one now. A run log shows
+  every dial / text / hang-up / disposition with the workitem id and any
+  error. Meant for filling a test tenant with activity: the calls go out
+  through your login like any outbound call (your line rings first).
+- Tests: 35 scenarios.
+
 ## 1.3.1 — 2026-12-10 — install page; status change fixed
 - **Install folder & updates now live on a page that opens in a tab**
   (⚙ → Updates → *Choose install folder…* / *Install now* / *Open the install

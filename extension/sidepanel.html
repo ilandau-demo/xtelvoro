@@ -106,6 +106,7 @@
         <button id="dialDel" title="Backspace">⌫</button>
         <button id="dialCall" class="primary big">📞 Call</button>
         <button id="dialText" title="Text this number">💬</button>
+        <button id="dialSched" title="Scheduled calls and texts (generate activity in a test tenant)">⏱</button>
       </div>
       <div class="muted small" id="dialHint">Keypad types a number. While an engagement is selected, the keypad sends touch tones to it.</div>
       <div class="controls">
@@ -192,6 +193,35 @@
     <div class="row inline"><button type="button" id="wdSummary" hidden>📝 Open summary</button><button type="button" id="wdCopyId">Copy workitem ID</button><button type="button" id="wdCopyJson">Copy JSON</button></div>
     <details><summary>Raw workitem</summary><pre id="wdRaw" class="out"></pre></details>
     <div class="row"><button value="close" class="primary">Close</button></div>
+  </form>
+</dialog>
+
+<!-- SCHEDULED CALLS / TEXTS -->
+<dialog id="schdlg" class="wide">
+  <form method="dialog">
+    <h2>Scheduled calls &amp; texts</h2>
+    <p class="small muted">Places calls or sends texts on a timetable while Chrome is open — handy for filling a test tenant with activity. Calls go out through your login (your line rings first, as with any outbound call), can be hung up after N seconds and dispositioned.</p>
+    <div id="schList"></div>
+    <div class="row inline"><button type="button" id="schNew" class="primary">＋ New schedule</button><button type="button" id="schRefresh">Refresh</button></div>
+    <details id="schEditor" hidden>
+      <summary id="schEditorTitle">Schedule</summary>
+      <input type="hidden" id="schId">
+      <label>Name <input id="schName" type="text" placeholder="Morning test calls"></label>
+      <div class="row inline"><label>Account <select id="schAccount"></select></label><label>Kind <select id="schKind"><option value="call">Call</option><option value="sms">Text</option></select></label></div>
+      <label>Numbers, one per line (rotates through them) <textarea id="schNumbers" rows="3" placeholder="+15551234567&#10;+15557654321"></textarea></label>
+      <div class="row inline"><label>Campaign <select id="schCampaign"><option value="">Default…</option></select></label><label>Caller ID <select id="schFrom"><option value="1">Campaign DID</option><option value="2">User DID</option><option value="3">State DID</option><option value="4">Private DID</option></select></label></div>
+      <label id="schMsgRow">Text message <input id="schMessage" type="text" placeholder="Hello from the test tenant ({number})"></label>
+      <div class="row inline" id="schCallRow"><label>Hang up after <input id="schHang" type="number" min="0" max="3600" value="0" style="width:70px"> s (0 = leave)</label><label>Then disposition <select id="schDispo"><option value="">none</option></select></label></div>
+      <div class="row inline"><label>Start <input id="schStart" type="datetime-local"></label><label>Every <input id="schEvery" type="number" min="0" max="10080" value="0" style="width:70px"> min (0 = once)</label></div>
+      <div class="row inline"><label>Max runs <input id="schCount" type="number" min="0" max="10000" value="0" style="width:70px"> (0 = no cap)</label><label>End <input id="schEnd" type="datetime-local"></label><label>Jitter ± <input id="schJitter" type="number" min="0" max="120" value="0" style="width:60px"> min</label></div>
+      <div class="row inline"><button type="button" id="schSave" class="primary">Save schedule</button><button type="button" id="schCancel">Cancel</button></div>
+    </details>
+    <details>
+      <summary>Run log</summary>
+      <pre id="schLog" class="log"></pre>
+      <div class="row inline"><button type="button" id="schLogCopy">Copy</button><button type="button" id="schLogClear">Clear</button></div>
+    </details>
+    <div class="row"><button value="close">Close</button></div>
   </form>
 </dialog>
 

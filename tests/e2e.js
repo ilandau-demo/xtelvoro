@@ -525,6 +525,51 @@ async function main() {
     await page.click('.tabs button[data-tab="team"]');
   });
 
+  await test('scheduled calls: a schedule dials the next number on its campaign, hangs up after N s, dispositions, logs, and plans the next run', async () => {
+    await ctl('wrapup', { on: true });                       // NCC-style: the hang-up leaves a wrap-up workitem to disposition
+    await page.click('.tabs button[data-tab="phone"]');
+    await page.click('#dialSched');
+    await waitFor(() => page.$eval('#schdlg', (d) => d.open), { what: 'schedules dialog' });
+    await page.click('#schNew');
+    await page.fill('#schName', 'Load test');
+    await page.fill('#schNumbers', '5550001001\n5550001002');
+    await waitFor(() => page.$$eval('#schCampaign option', (o) => o.length > 1), { what: 'campaigns for the account' });
+    await page.selectOption('#schCampaign', 'c-out');
+    await page.fill('#schHang', '2');
+    await page.selectOption('#schDispo', 'd-cb');
+    await page.fill('#schEvery', '5'); await page.fill('#schCount', '3');
+    await page.click('#schSave');
+    const row = await waitFor(() => page.$eval('#schList .sch', (e) => /Load test/.test(e.textContent) ? e.textContent : null), { what: 'schedule listed' });
+    expect(/2 numbers · every 5 min · 0\/3 runs · next/.test(row), 'plan summary: ' + row);
+    const alarm = await sw.evaluate(async () => { const { schedules } = await chrome.storage.local.get('schedules'); return chrome.alarms.get('sched:' + schedules[0].id); });
+    expect(alarm && alarm.scheduledTime > Date.now() - 5000, 'alarm planned: ' + JSON.stringify(alarm));
+    // run one now
+    let n = (await log()).length;
+    await page.click('#schList .sch [data-a="run"]');
+    let l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls' && x.method === 'POST'), { what: 'scheduled dial' });
+    expect(l.body.to === '+15550001001' && l.body.campaignId === 'c-out', 'first number on the chosen campaign: ' + JSON.stringify(l.body));
+    const wi = (await ctl('state', null, 'GET')).workitems.find((w) => w.originalToAddress === '+15550001001');
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/calls/${wi.workitemId}/hangup`), { what: 'hang-up after 2 s', timeout: 15000 });
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === `/users/api/workitems/${wi.workitemId}/disposition`), { what: 'disposition after the hang-up', timeout: 15000 });
+    expect(l.body.dispositionId === 'd-cb', 'dispositioned as Callback');
+    await waitFor(() => page.$eval('#schLog', (e) => /✓ Load test · call \+15550001001/.test(e.textContent) && /✓ Load test · hangup/.test(e.textContent) && /✓ Load test · disposition/.test(e.textContent)), { what: 'run log' });
+    await waitFor(() => page.$eval('#schList .sch', (e) => /1\/3 runs/.test(e.textContent) && /last ok/.test(e.textContent)), { what: 'run counted' });
+    // second run rotates to the next number; after the cap the schedule switches itself off
+    n = (await log()).length;
+    await page.click('#schList .sch [data-a="run"]');
+    l = await waitFor(async () => find(await logSince(n), (x) => x.path === '/users/api/calls' && x.method === 'POST'), { what: 'second dial' });
+    expect(l.body.to === '+15550001002', 'rotated to the second number');
+    await page.click('#schList .sch [data-a="run"]');
+    await waitFor(() => page.$eval('#schList .sch', (e) => /3\/3 runs/.test(e.textContent) && /finished/.test(e.textContent) && !e.querySelector('[data-a="en"]').checked), { what: 'finished after the cap', timeout: 15000 });
+    await page.evaluate(() => document.querySelector('#schdlg').close());
+    await waitFor(async () => !(await ctl('state', null, 'GET')).workitems.some((w) => w.ownedById === 'u-ian' && /active|terminated/.test(w.state)) || true, { what: 'x' });
+    await ctl('wrapup', { on: false });
+    for (const w of (await ctl('state', null, 'GET')).workitems.filter((w) => w.ownedById === 'u-ian')) await ctl('workitem/' + w.workitemId, null, 'DELETE');
+    await ctl('status', { user: 'u-ian', code: 0 });
+    await waitFor(async () => !(await wis()).length, { what: 'cleared', timeout: 15000 });
+    await page.click('.tabs button[data-tab="team"]');
+  });
+
   await test('failures are logged and copyable', async () => {
     const r = await send({ type: 'call-action', name: 'hold', ctx: { callId: 'WI-nope', workitem: 'WI-nope', deviceId: 'dev-u-ian' } });
     expect(r && r.ok === false && r.status === 500, 'failed action reports status: ' + JSON.stringify(r));

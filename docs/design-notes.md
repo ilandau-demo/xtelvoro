@@ -1,4 +1,4 @@
-# XTelvoro — design notes (1.3.0, 2026-12-10)
+# XTelvoro — design notes (1.4.0, 2026-12-10)
 
 Chrome/Edge MV3 extension for Nextiva Contact Center / Thrio. Started as the
 "team presence only" sibling of Telvoro with the XSI engine swapped for Thrio;
@@ -134,6 +134,19 @@ voice engagement, then `shortcut-done` to the panel for the optimistic swap);
 `renderMeRow()` / `setMyStatus()` (tries set_status, set_status_alt,
 set_status_alt2), *Supervise* fieldset in the person dialog, `takePending()`,
 `loadServerHistory()` (Recent ☁).
+
+## Scheduler (1.4.0)
+`background.js`: `storage.local.schedules[]` (`id, name, enabled, account,
+kind, numbers[], rotate, campaign, fromOption, message, hangupAfter,
+disposition, start, every, count, end, jitter, runs, next, cursor, last,
+lastResult, note`), `planSchedules()` (one `sched:<id>` alarm per enabled
+schedule; keeps a planned `next` so jitter does not drift; a `next` more than
+a minute in the past → runs now), `runSchedule(id)` (dial / sms through the
+account's engine; `hangupAfter` → `setTimeout` ≤ 25 s else `schedHang:` alarm;
+`finishScheduledCall()` hangs up, waits 4 s, dispositions), `logRun()` →
+`storage.local.schedRuns` (300). Messages `sched-plan`, `sched-run`.
+`sidepanel.js`: `#schdlg` list / editor / run log; install page
+(`install.html` + `installer.js`) because the side panel has no folder picker.
 
 ## Storage
 - `local.accounts` = `[{id, label, enabled, authHost, username, password,

@@ -48,7 +48,102 @@ chrome.runtime.onInstalled.addListener(() => { migrateAccounts().then(syncEngine
 chrome.runtime.onStartup.addListener(() => { migrateAccounts().then(syncEngine); });
 chrome.alarms.create('keepalive', { periodInMinutes: 1 });
 chrome.alarms.create('update-check', { periodInMinutes: 360, delayInMinutes: 1 });
-chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'keepalive') syncEngine(); if (a.name === 'update-check') checkForUpdate(false); });
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name === 'keepalive') syncEngine();
+  if (a.name === 'update-check') checkForUpdate(false);
+  if (a.name.startsWith('sched:')) runSchedule(a.name.slice(6), 'alarm');
+  if (a.name.startsWith('schedHang:')) finishScheduledCall(a.name.slice(10));
+});
+chrome.runtime.onInstalled.addListener(() => planSchedules());
+chrome.runtime.onStartup.addListener(() => planSchedules());
+
+// ---- scheduled calls / texts: generate activity in a test tenant while the panel is closed ----
+// storage.local.schedules = [{ id, name, enabled, account, kind: call|sms, numbers[], rotate, campaign, fromOption,
+//   message, hangupAfter (s), disposition, start (ISO), every (min, 0 = once), count (0 = no cap), end (ISO), jitter (min),
+//   runs, next, cursor, last }]; storage.local.schedRuns = the last 300 runs.
+const SCHED_MAX_RUNS = 300;
+async function getSchedules() { const { schedules = [] } = await chrome.storage.local.get('schedules'); return Array.isArray(schedules) ? schedules : []; }
+async function saveSchedules(list) { await chrome.storage.local.set({ schedules: list }); }
+function nextRunFor(s, from) {
+  if (!s.enabled) return null;
+  const start = s.start ? Date.parse(s.start) : from;
+  const every = Math.max(0, Number(s.every) || 0) * 60000;
+  const end = s.end ? Date.parse(s.end) : Infinity;
+  if (s.count && s.runs >= s.count) return null;
+  let t;
+  if (!s.runs) t = Math.max(start, from);                               // first run: at start (or now if start has passed)
+  else if (!every) return null;                                         // one-off, already ran
+  else { t = Math.max((s.last || start) + every, from); }
+  if (s.jitter) t += Math.floor(Math.random() * Number(s.jitter) * 60000);
+  if (t > end) return null;
+  return t;
+}
+async function planSchedules() {
+  const list = await getSchedules(); const now = Date.now(); let changed = false;
+  const alarms = await chrome.alarms.getAll();
+  for (const a of alarms) if (a.name.startsWith('sched:') && !list.some((s) => s.enabled && 'sched:' + s.id === a.name)) chrome.alarms.clear(a.name);
+  for (const s of list) {
+    // keep a planned time (it may carry jitter); recompute when missing, disabled, or long past (missed while Chrome was closed → runs now)
+    let next = s.enabled ? (s.next || null) : null;
+    if (s.enabled && (next == null || next < now - 60000)) next = nextRunFor(s, now);
+    if (next !== (s.next || null)) { s.next = next; changed = true; }
+    if (s.enabled && next == null && s.runs) { s.enabled = false; s.note = 'finished'; changed = true; }
+    if (next != null) chrome.alarms.create('sched:' + s.id, { when: next }); else chrome.alarms.clear('sched:' + s.id);
+  }
+  if (changed) await saveSchedules(list);
+  return list;
+}
+async function logRun(entry) {
+  const { schedRuns = [] } = await chrome.storage.local.get('schedRuns');
+  schedRuns.unshift(Object.assign({ at: Date.now() }, entry)); if (schedRuns.length > SCHED_MAX_RUNS) schedRuns.length = SCHED_MAX_RUNS;
+  await chrome.storage.local.set({ schedRuns });
+}
+async function actionsMap() { const { callActions } = await chrome.storage.local.get('callActions'); return (callActions && Object.keys(callActions).length) ? callActions : DEFAULT_ACTIONS; }
+const pendingHangups = new Map();      // runId -> { account, workitem, disposition, scheduleName }
+async function runSchedule(id, why) {
+  const list = await getSchedules(); const s = list.find((x) => x.id === id);
+  if (!s) return { ok: false, error: 'schedule not found' };
+  const numbers = (s.numbers || []).filter(Boolean);
+  if (!numbers.length) { await logRun({ schedule: s.id, name: s.name, kind: s.kind, ok: false, error: 'no numbers' }); return { ok: false, error: 'no numbers' }; }
+  const i = s.rotate === false ? 0 : (s.cursor || 0) % numbers.length;
+  const number = numbers[i];
+  s.cursor = (i + 1) % numbers.length; s.runs = (s.runs || 0) + 1; s.last = Date.now(); s.next = null;
+  const account = s.account; const snap = lastSnaps[account]; const me = snap && snap.me;
+  const campaign = s.campaign || (me && (s.kind === 'sms' ? (me.inbox_campaign || me.default_campaign) : me.default_campaign)) || '';
+  const ctx = { number, campaign, fromOption: Number(s.fromOption) || 1, message: s.message || '' };
+  const r = await sendOffscreen({ type: 'call-action', account, actions: await actionsMap(), name: s.kind === 'sms' ? 'sms' : 'dial', ctx }).catch((e) => ({ ok: false, error: String(e) }));
+  const wi = r && r.json && (r.json.workitemId || r.json.id || r.json._id) || null;
+  const runId = s.id + ':' + s.runs;
+  s.lastResult = r && r.ok ? 'ok' : ('failed: ' + ((r && (r.error || 'HTTP ' + r.status)) || '?'));
+  await logRun({ run: runId, schedule: s.id, name: s.name, kind: s.kind, number, campaign, ok: !!(r && r.ok), status: r && r.status, error: r && !r.ok ? (r.error || 'HTTP ' + r.status + (r.body ? ' ' + String(r.body).slice(0, 120) : '')) : null, workitem: wi, why });
+  await saveSchedules(list.map((x) => x.id === s.id ? s : x));
+  if (r && r.ok && s.kind !== 'sms' && wi && (Number(s.hangupAfter) > 0 || s.disposition)) {
+    pendingHangups.set(runId, { account, workitem: wi, disposition: s.disposition || '', name: s.name, hangup: Number(s.hangupAfter) > 0 });
+    const secs = Math.max(1, Number(s.hangupAfter) || 1);
+    if (secs <= 25) setTimeout(() => finishScheduledCall(runId), secs * 1000); else chrome.alarms.create('schedHang:' + runId, { when: Date.now() + secs * 1000 });
+    await chrome.storage.session.set({ ['hang:' + runId]: pendingHangups.get(runId) });
+  }
+  await planSchedules();
+  return { ok: !!(r && r.ok), number, workitem: wi, error: r && !r.ok ? (r.error || 'HTTP ' + r.status) : null };
+}
+async function finishScheduledCall(runId) {
+  let p = pendingHangups.get(runId);
+  if (!p) { const got = await chrome.storage.session.get('hang:' + runId); p = got['hang:' + runId]; }
+  if (!p) return;
+  pendingHangups.delete(runId); chrome.storage.session.remove('hang:' + runId);
+  const actions = await actionsMap();
+  const ctx = { workitem: p.workitem, callId: p.workitem, deviceId: (lastSnaps[p.account] && lastSnaps[p.account].me && (lastSnaps[p.account].me.workitems || []).find((w) => w.id === p.workitem) || {}).device_id || '' };
+  if (p.hangup) {
+    const r = await sendOffscreen({ type: 'call-action', account: p.account, actions, name: 'hangup', ctx }).catch((e) => ({ ok: false, error: String(e) }));
+    await logRun({ run: runId, name: p.name, kind: 'hangup', workitem: p.workitem, ok: !!(r && r.ok), status: r && r.status, error: r && !r.ok ? (r.error || 'HTTP ' + r.status) : null });
+  }
+  if (p.disposition) {
+    const wait = p.hangup ? 4000 : 0;                                   // NCC needs a moment after hang-up before a disposition is accepted
+    await new Promise((res) => setTimeout(res, wait));
+    const r = await sendOffscreen({ type: 'call-action', account: p.account, actions, name: 'disposition', ctx: Object.assign({}, ctx, { disposition: p.disposition, summary: null, kind: '' }) }).catch((e) => ({ ok: false, error: String(e) }));
+    await logRun({ run: runId, name: p.name, kind: 'disposition', workitem: p.workitem, ok: !!(r && r.ok), status: r && r.status, error: r && !r.ok ? (r.error || 'HTTP ' + r.status) : null });
+  }
+}
 
 async function hasOffscreen() {
   const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
@@ -147,6 +242,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'refs') { withAccount(msg).then((account) => sendOffscreen({ type: 'refs', account })).then(sendResponse).catch(() => sendResponse(null)); return true; }
   if (msg.type === 'contacts') { withAccount(msg).then((account) => sendOffscreen({ type: 'contacts', account, q: msg.q })).then(sendResponse).catch(() => sendResponse([])); return true; }
   if (msg.type === 'sup-workitems' || msg.type === 'history') { withAccount(msg).then((account) => sendOffscreen(Object.assign({}, msg, { account }))).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e.message || e) })); return true; }
+  if (msg.type === 'sched-plan') { planSchedules().then(sendResponse); return true; }
+  if (msg.type === 'sched-run') { runSchedule(msg.id, 'manual').then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e) })); return true; }
   if (msg.type === 'pending-take') { chrome.storage.session.get('pending').then(({ pending }) => { chrome.storage.session.remove('pending'); sendResponse(pending || null); }); return true; }
   if (msg.type === 'contact-get' || msg.type === 'contact-create') { withAccount(msg).then((account) => sendOffscreen(Object.assign({}, msg, { account }))).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e.message || e) })); return true; }
   if (msg.type === 'me-session') { withAccount(msg).then((account) => sendOffscreen({ type: 'me-session', account })).then(sendResponse).catch(() => sendResponse(null)); return true; }
